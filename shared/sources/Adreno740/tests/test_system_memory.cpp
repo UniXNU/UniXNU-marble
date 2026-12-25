@@ -11,7 +11,8 @@ extern "C" volatile uint32_t native_adreno_bo_owners[24][4],native_adreno_import
 static int self_pid=7;
 extern "C" int proc_selfpid() {return self_pid;}
 static unsigned attribute_calls,physical_calls;
-IOReturn NativeAdrenoQueryCpu4K(NativeAdrenoCpuState *out) {CHECK(out);*out={};return kIOReturnSuccess;}
+size_t NativeAdrenoCpuPageBytes() { return 4096; }
+IOReturn NativeAdrenoQueryCpuPages(NativeAdrenoCpuState *out) {CHECK(out);*out={};return kIOReturnSuccess;}
 IOReturn NativeAdrenoMaintainOwnedPages(void *mapping,size_t bytes,NativeAdrenoCacheOperation)
 {CHECK(mapping && bytes && !(((uintptr_t)mapping|bytes)&4095));++fixture.cache_calls;return kIOReturnSuccess;}
 IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *spans,size_t count,bool)

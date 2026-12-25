@@ -20,3 +20,9 @@
 ../../patches/xnu-11417/webkit-gpu-page-size.patch
 ../../patches/xnu-11417/marble-storage-capacity.patch
 ../../shared/source/patches/xnu-12377/zzx-pmap-batch-flush-non-cacheable.patch
+../../patches/xnu-11417/bcm2837-arm64-16k-pages.patch
+../../patches/xnu-11417/marble-edge-prime-cpu.patch
+../../patches/xnu-11417/audiomxd-rt-computation-19m.patch
+../../patches/xnu-11417/vm-shared-region-trace-none.patch
+../../patches/xnu-11417/vfs-union-fsid.patch
+../../patches/board/IOCPU.patch

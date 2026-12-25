@@ -10,16 +10,35 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from build_device import base, DEVICE, runtime, work
-from target import BUILD, OUTPUT as output, SYSTEM, storage
+from target import BUILD, KERNEL, OUTPUT as output, SYSTEM, storage
 from marble_native_metal import NM_REPO
 from prepare_phone_resources import unpack_addon
 
 from adt import read_adt
+from marble_display_geometry import display_geometry, display_layout
 
+import os
+import tomllib
 tree, _ = read_adt((BUILD / 'package/stage/EFI/UniXNU/Payloads/kernel.macho.adt').read_bytes())
 product = next(node[0] for node in tree[1] if node[0]['name'] == b'product\0')
-assert struct.unpack('<II', product['display-corner-radius']) == (255000, 10000)
-assert struct.unpack('<I', product['artwork-scale-factor']) == (3,)
+chosen = next(node[0] for node in tree[1] if node[0]['name'] == b'chosen\0')
+geometry, layout = display_geometry(), display_layout()
+display_mode = os.environ.get('MARBLE_DISPLAY_MODE')
+if display_mode not in ('standard', 'zoomed'):
+    display_mode = 'standard'
+    board_cfg = tomllib.loads((DEVICE / 'board.toml').read_text())
+    for arg in board_cfg.get('payload', {}).get('kernel_args', ()):
+        if arg.startswith('marble-display-mode=') and arg.split('=', 1)[1] in ('standard', 'zoomed'):
+            display_mode = arg.split('=', 1)[1]
+        elif arg == 'marble-display-scale=2':
+            display_mode = 'zoomed'
+expected_scale = layout['zoomed_scale'] if display_mode == 'zoomed' else layout['standard_scale']
+expected_size = (layout['zoomed_width_pixels'], layout['zoomed_height_pixels']) if display_mode == 'zoomed' else tuple(layout['compositor_size'])
+assert struct.unpack('<II', product['display-corner-radius']) == (round(layout['corner_radius_points'] * 10000), 10000)
+assert struct.unpack('<I', product['artwork-scale-factor']) == (expected_scale,)
+assert struct.unpack('<I', chosen['display-scale']) == (expected_scale,)
+assert struct.unpack('<II', chosen['marble-display-size']) == expected_size
+assert struct.unpack('<I', product['artwork-device-subtype']) == (KERNEL['ui_identity']['artwork_device_subtype'],)
 new = json.loads((output / 'image.json').read_text())
 assert storage()['data_volume_uuid'].upper() == new['data_uuid'].upper()
 before, after = [unpack_addon(d / 'runtime.gpuaddon') for d in (base, runtime)]

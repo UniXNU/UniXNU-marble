@@ -7,7 +7,8 @@
 #define CHECK(x) do {if(!(x)){std::fprintf(stderr,"line %d: %s\n",__LINE__,#x);std::exit(1);}}while(0)
 #define SMMU_BYTES 0x40000
 #define CB 0x22000
-IOReturn NativeAdrenoQueryCpu4K(NativeAdrenoCpuState *state)
+size_t NativeAdrenoCpuPageBytes() { return 4096; }
+IOReturn NativeAdrenoQueryCpuPages(NativeAdrenoCpuState *state)
 {CHECK(state);*state={};return kIOReturnSuccess;}
 IOReturn NativeAdrenoMaintainOwnedPages(void *mapping,size_t bytes,NativeAdrenoCacheOperation op)
 {

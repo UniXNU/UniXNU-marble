@@ -54,7 +54,7 @@ static BOOLEAN mWatchdogService, mRecoveryArmed, mServiceStarted;
 static BOOLEAN mNativeTransport;
 static UINT64 mUsbLastCommand;
 static UINT64 mUsbSession, mUsbConnects, mUsbDisconnects, mUsbErrors;
-static UINT64 mUsbFrequency=100, mUsbRetryAt, mUsbDetachedAt;
+static UINT64 mUsbFrequency=100, mUsbRetryAt, mUsbDetachedAt, mUsbDetachedWait;
 static BOOLEAN mConnected, mReceivePending, mReceiveReady, mUsbDraining;
 static BOOLEAN mUsbRecovery, mUsbReattachPending;
 static int mReceiveBytes;

@@ -400,7 +400,16 @@ void native_marble_display_start(void)
     OSData *pitch = chosen ? OSDynamicCast(OSData, chosen->getProperty("dot-pitch")) : nullptr;
     if (pitch && pitch->getLength() == sizeof(uint32_t)) nub->setProperty("dot-pitch", pitch);
     OSData *size = chosen ? OSDynamicCast(OSData, chosen->getProperty("marble-display-size")) : nullptr;
-    if (size && size->getLength() == 2 * sizeof(uint32_t)) nub->setProperty("marble-display-size", size);
+    uint32_t overrideW = 0, overrideH = 0;
+    if (PE_parse_boot_argn("marble-canvas-w", &overrideW, sizeof(overrideW)) &&
+        PE_parse_boot_argn("marble-canvas-h", &overrideH, sizeof(overrideH)) &&
+        overrideW >= 320u && overrideW <= 4096u && overrideH >= 320u && overrideH <= 4096u) {
+        uint32_t overrideSize[2] = {overrideW, overrideH};
+        nub->setProperty("marble-display-size", overrideSize, sizeof(overrideSize));
+        IOLog("MarbleDisplay: canvas override %ux%u\n", overrideW, overrideH);
+    } else if (size && size->getLength() == 2 * sizeof(uint32_t)) {
+        nub->setProperty("marble-display-size", size);
+    }
     OSSafeReleaseNULL(chosen);
     if (!nub->attach(parent) || !nub->start(parent)) panic("MarbleDisplay: provider start");
     nub->registerService(kIOServiceSynchronous);

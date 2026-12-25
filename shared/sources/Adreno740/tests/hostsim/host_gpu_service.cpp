@@ -15,7 +15,8 @@
 #include <atomic>
 #include <mutex>
 
-IOReturn NativeAdrenoQueryCpu4K(NativeAdrenoCpuState *state) {*state={};return kIOReturnSuccess;}
+size_t NativeAdrenoCpuPageBytes() { return 4096; }
+IOReturn NativeAdrenoQueryCpuPages(NativeAdrenoCpuState *state) {*state={};return kIOReturnSuccess;}
 IOReturn NativeAdrenoMaintainOwnedPages(void *,size_t,NativeAdrenoCacheOperation) {return kIOReturnSuccess;}
 
 namespace {

@@ -92,3 +92,16 @@ unsigned qcom_rpmh_finish(const QcomRscLayout *l, unsigned tcs, QcomRpmhWrite *w
     w[2] = (QcomRpmhWrite){base + l->cmd_enable, 0};
     return 3;
 }
+
+static unsigned g_tcs2_lock;
+
+int qcom_rpmh_tcs2_trylock(void)
+{
+    unsigned expected = 0;
+    return __atomic_compare_exchange_n(&g_tcs2_lock, &expected, 1u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+
+void qcom_rpmh_tcs2_unlock(void)
+{
+    __atomic_store_n(&g_tcs2_lock, 0u, __ATOMIC_RELEASE);
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline BlueTool development for the archived controller ABI."""
 import argparse
-from target import STORAGE
+from target import STORAGE, PAGE_SIZE
 import hashlib
 import importlib.util
 import json
@@ -313,7 +313,7 @@ def patch_daemon(source, target, entitlement_path, experimental_advertising=Fals
     command = ['codesign', '-d', '--xml', '--entitlements', '-']
     original = subprocess.check_output([*command, source], stderr=subprocess.DEVNULL)
     entitlement_path.write_bytes(original)
-    subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', '4096', '--identifier',
+    subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', str(PAGE_SIZE), '--identifier',
                     'com.apple.bluetoothd', '--entitlements', entitlement_path, target], check=True)
     signed = subprocess.check_output([*command, target], stderr=subprocess.DEVNULL)
     if plistlib.loads(signed) != plistlib.loads(original):
@@ -354,7 +354,7 @@ def main():
     service_entitlements[allowed_reads] = sorted(set(original_entitlements.get(allowed_reads, ())) |
         {'kern.qbt_boot', 'kern.qbt_power_on', 'kern.qbt_firmware'})
     entitlements.write_bytes(plistlib.dumps(service_entitlements))
-    subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', '4096', '--identifier',
+    subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', str(PAGE_SIZE), '--identifier',
                     'com.apple.BlueTool', '--entitlements', entitlements, binary], check=True)
     signed_entitlements = subprocess.check_output(['codesign', '-d', '--xml', '--entitlements', '-', binary],
                                                   stderr=subprocess.DEVNULL)

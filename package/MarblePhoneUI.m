@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Single-surface composition for the board display backend.
 #import <Foundation/Foundation.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <IOKit/IOKitLib.h>
+#endif
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -76,12 +80,14 @@ typedef struct { double a, b, c, d; } MarbleCorners;
 typedef struct { double x, y; } MarblePoint;
 typedef struct { double width, height; } MarbleSize;
 typedef struct { double x, y, width, height; } MarbleRect;
-typedef struct { double top, leading, bottom, trailing; } MarbleInsets;
 static IMP screenRadius, unscaledRadius, screenExclusionArea, displayInfoExclusionArea;
-static IMP origSensorRegionSize, origMinimumScreenEdgeInset, origStatusBarHeight, origLayerSetPosition;
-static IMP statusBarExtraInsets[3];
+static IMP origSensorRegionSize, origMinimumScreenEdgeInset, origLayerSetPosition;
 static SEL isEmbedded;
 static unsigned installedRadii;
+static unsigned installedIconSizes;
+static unsigned installedDisplayZoom;
+static IMP origSplitNormalIconSize, origSplitExpandedIconSize;
+static IMP origDisplayZoomModeSize, origCurrentDisplayZoomMode;
 
 // marble 1080x2400 panel metrics mapped onto the 393x852 @ 3x logical canvas:
 //   - physical punch-hole spans y ~ 8.5..25.5 pt (center ~ 17.0 pt)
@@ -93,9 +99,9 @@ static unsigned installedRadii;
 #define MARBLE_APERTURE_EDGE_INSET 4.0
 #define MARBLE_APERTURE_HEIGHT (110.0 / 3.0)
 #define MARBLE_APERTURE_IDLE_WIDTH (284.0 / 3.0)
-#define MARBLE_STATUS_BAR_HEIGHT (MARBLE_APERTURE_HEIGHT + MARBLE_APERTURE_EDGE_INSET * 2.0)
-#define MARBLE_STATUS_BAR_EDGE_PADDING 17.0
+#if TARGET_OS_IPHONE
 #include "MarbleIdleAperture.inc"
+#endif
 
 static bool structReturnMatches(Method method, const char *expected)
 {
@@ -120,42 +126,6 @@ static bool mainScreenIsZoomed(void)
     MarbleRect b = ((MarbleRect (*)(id, SEL))objc_msgSend)(screen, sel_registerName("bounds"));
     double shortSide = (b.width > 0.0 && b.height > 0.0) ? (b.width < b.height ? b.width : b.height) : b.width;
     return shortSide > 0.0 && shortSide < 360.0;
-}
-
-static bool statusBarIsPortrait(id provider)
-{
-    SEL statusBarSel = sel_registerName("statusBar");
-    if (!class_getInstanceMethod(object_getClass(provider), statusBarSel)) return true;
-    id statusBar = ((id (*)(id, SEL))objc_msgSend)(provider, statusBarSel);
-    if (!statusBar) return true;
-    Class cls = object_getClass(statusBar);
-    Method orientMethod = class_getInstanceMethod(cls, sel_registerName("orientation"));
-    if (signature(orientMethod, 'q', 0, "")) {
-        long orient = ((long (*)(id, SEL))objc_msgSend)(statusBar, sel_registerName("orientation"));
-        if (orient != 0) return orient == 1 || orient == 2;
-    }
-    Method boundsMethod = class_getInstanceMethod(cls, sel_registerName("bounds"));
-    if (structReturnMatches(boundsMethod, "={CGPoint=dd}{CGSize=dd}}")) {
-        MarbleRect bounds = ((MarbleRect (*)(id, SEL))objc_msgSend)(statusBar, sel_registerName("bounds"));
-        if (bounds.width > 0.0) return bounds.width <= 500.0;
-    }
-    return true;
-}
-
-static bool statusBarIsZoomed(id provider)
-{
-    SEL statusBarSel = sel_registerName("statusBar");
-    if (class_getInstanceMethod(object_getClass(provider), statusBarSel)) {
-        id statusBar = ((id (*)(id, SEL))objc_msgSend)(provider, statusBarSel);
-        if (statusBar) {
-            Method boundsMethod = class_getInstanceMethod(object_getClass(statusBar), sel_registerName("bounds"));
-            if (structReturnMatches(boundsMethod, "={CGPoint=dd}{CGSize=dd}}")) {
-                MarbleRect bounds = ((MarbleRect (*)(id, SEL))objc_msgSend)(statusBar, sel_registerName("bounds"));
-                if (bounds.width > 0.0 && bounds.width < 360.0) return true;
-            }
-        }
-    }
-    return mainScreenIsZoomed();
 }
 
 static id makeMarbleExclusionShape(double width)
@@ -268,35 +238,6 @@ static double marbleMinimumScreenEdgeInset(id object, SEL selector)
     return MARBLE_APERTURE_EDGE_INSET;
 }
 
-static double marbleStatusBarHeight(id object, SEL selector)
-{
-    if (mainScreenIsZoomed() && origStatusBarHeight)
-        return ((double (*)(id, SEL))origStatusBarHeight)(object, selector);
-    return MARBLE_STATUS_BAR_HEIGHT;
-}
-
-// STUIStatusBarVisualProvider_DynamicSplit.setupInContainerView: calls
-// edgeInsets directly (bypassing objc_msgSend), while edgeInsets itself
-// queries additionalEdgeInsetAdjustments via objc_msgSend. With 25.5 pt
-// corner radius, topDelta = floor((25.5 - 55) * 3 / 10) / 3 = -3.0 pt,
-// so adding {3, 3, 0, 2} yields exact {0, 17, 0, 17} pt insets.
-static MarbleInsets marbleStatusBarExtraInsetsFor(id object, SEL selector, unsigned slot)
-{
-    if ((!statusBarIsPortrait(object) || statusBarIsZoomed(object)) && statusBarExtraInsets[slot])
-        return ((MarbleInsets (*)(id, SEL))statusBarExtraInsets[slot])(object, selector);
-    double topDelta = __builtin_floor((MARBLE_DISPLAY_RADIUS - 55.0) * 3.0 / 10.0) / 3.0;
-    return (MarbleInsets){
-        -topDelta,
-        MARBLE_STATUS_BAR_EDGE_PADDING - (17.0 + topDelta),
-        0.0,
-        MARBLE_STATUS_BAR_EDGE_PADDING - (18.0 + topDelta)
-    };
-}
-
-static MarbleInsets marbleStatusBarExtraBase(id o, SEL s) { return marbleStatusBarExtraInsetsFor(o, s, 0); }
-static MarbleInsets marbleStatusBarExtraSmall(id o, SEL s) { return marbleStatusBarExtraInsetsFor(o, s, 1); }
-static MarbleInsets marbleStatusBarExtraMediumSmall(id o, SEL s) { return marbleStatusBarExtraInsetsFor(o, s, 2); }
-
 static void installAperturePolicy(void)
 {
     if (!(installedRadii & 8)) {
@@ -323,39 +264,6 @@ static void installAperturePolicy(void)
     }
 }
 
-static void installStatusBarPolicy(void)
-{
-    if (installedRadii & 32) return;
-    static const char *const names[3] = {
-        "STUIStatusBarVisualProvider_DynamicSplit",
-        "STUIStatusBarVisualProvider_DynamicSplitSmallIsland",
-        "STUIStatusBarVisualProvider_DynamicSplitMediumSmallIsland",
-    };
-    static const IMP hooks[3] = {
-        (IMP)marbleStatusBarExtraBase,
-        (IMP)marbleStatusBarExtraSmall,
-        (IMP)marbleStatusBarExtraMediumSmall,
-    };
-    Class base = objc_lookUpClass(names[0]);
-    if (!base) return;
-    Method height = class_getClassMethod(base, sel_registerName("height"));
-    if (!signature(height, 'd', 0, "")) return;
-    if (method_getImplementation(height) != (IMP)marbleStatusBarHeight)
-        origStatusBarHeight = method_getImplementation(height);
-    method_setImplementation(height, (IMP)marbleStatusBarHeight);
-    for (unsigned i = 0; i < 3; ++i) {
-        Class cls = objc_lookUpClass(names[i]);
-        if (!cls) continue;
-        Method extra = class_getInstanceMethod(cls, sel_registerName("additionalEdgeInsetAdjustments"));
-        if (!structReturnMatches(extra, "=dddd}")) continue;
-        IMP current = method_getImplementation(extra);
-        if (current == hooks[0] || current == hooks[1] || current == hooks[2]) continue;
-        statusBarExtraInsets[i] = current;
-        method_setImplementation(extra, hooks[i]);
-    }
-    installedRadii |= 32;
-}
-
 static void marbleLayerSetPosition(id layer, SEL selector, MarblePoint pos)
 {
     // Ignore an incomplete transform rather than moving the model layer to
@@ -376,8 +284,152 @@ static void installLayerPositionGuard(void)
     method_setImplementation(m, (IMP)marbleLayerSetPosition);
 }
 
+static double mainScreenScale(void)
+{
+    Class screenClass = objc_lookUpClass("UIScreen");
+    if (!screenClass) return 0.0;
+    Method mainSel = class_getClassMethod(screenClass, sel_registerName("mainScreen"));
+    if (!signature(mainSel, '@', 0, "")) return 0.0;
+    id screen = ((id (*)(id, SEL))objc_msgSend)((id)screenClass, sel_registerName("mainScreen"));
+    if (!screen) return 0.0;
+    Method scaleMethod = class_getInstanceMethod(object_getClass(screen), sel_registerName("scale"));
+    if (!signature(scaleMethod, 'd', 0, "")) return 0.0;
+    return ((double (*)(id, SEL))objc_msgSend)(screen, sel_registerName("scale"));
+}
+
+static long marbleSplitIconSize(id object, SEL selector)
+{
+    IMP orig = selector == sel_registerName("normalIconSize")
+        ? origSplitNormalIconSize : origSplitExpandedIconSize;
+    long size = orig ? ((long (*)(id, SEL))orig)(object, selector) : 1;
+    // On 24C101, -[STUIStatusBarVisualProvider_Split normalIconSize] and
+    // -expandedIconSize only match 1.07 (5), 1.16 (11), and 1.2412 (13) when
+    // screen.scale <= 2.5. DynamicSplit* (D83 island) uses 1.18 / 1.26 / 1.32 /
+    // 1.2992, falling back to iconSize=1 (battery 22x11.5, Wi-Fi 15.5, bars 3.0 pt).
+    // Remap that miss to iconSize=11 (2x-aligned: battery 28x14, Wi-Fi 17.5, bars 4.0 pt)
+    // only on 2x scale; 3x stays untouched.
+    double scale = mainScreenScale();
+    return (scale > 0.0 && scale <= 2.5 && size == 1) ? 11 : size;
+}
+
+static void installSplitIconSizes(void)
+{
+    if (installedIconSizes == 3) return;
+    Class split = objc_lookUpClass("STUIStatusBarVisualProvider_Split");
+    if (!split) return;
+    if (!(installedIconSizes & 1)) {
+        Method m = class_getInstanceMethod(split, sel_registerName("normalIconSize"));
+        if (signature(m, 'q', 0, "")) {
+            IMP cur = method_getImplementation(m);
+            if (cur != (IMP)marbleSplitIconSize) origSplitNormalIconSize = cur;
+            method_setImplementation(m, (IMP)marbleSplitIconSize);
+            installedIconSizes |= 1;
+        }
+    }
+    if (!(installedIconSizes & 2)) {
+        Method m = class_getInstanceMethod(split, sel_registerName("expandedIconSize"));
+        if (signature(m, 'q', 0, "")) {
+            IMP cur = method_getImplementation(m);
+            if (cur != (IMP)marbleSplitIconSize) origSplitExpandedIconSize = cur;
+            method_setImplementation(m, (IMP)marbleSplitIconSize);
+            installedIconSizes |= 2;
+        }
+    }
+}
+
+// Locked single display mode: 786x1704 @ 2x (393x852 pt, 3x UI size).
+static MarbleSize marbleDisplayZoomModeSize(id object, SEL selector)
+{
+    (void)object;
+    (void)selector;
+    return (MarbleSize){786.0, 1704.0};
+}
+
+static id marbleCurrentDisplayZoomMode(id object, SEL selector)
+{
+    SEL modesSel = sel_registerName("displayZoomModes");
+    Method modesMethod = class_getInstanceMethod(object_getClass(object), modesSel);
+    if (signature(modesMethod, '@', 0, "")) {
+        id modesObj = ((id (*)(id, SEL))objc_msgSend)(object, modesSel);
+        if ([modesObj isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *modes = (NSDictionary *)modesObj;
+            SEL optSel = sel_registerName("displayZoomOption");
+            for (id key in modes) {
+                id mode = modes[key];
+                Method optMethod = mode ? class_getInstanceMethod(object_getClass(mode), optSel) : NULL;
+                if (signature(optMethod, 'Q', 0, "") || signature(optMethod, 'q', 0, "")) {
+                    unsigned long opt = ((unsigned long (*)(id, SEL))objc_msgSend)(mode, optSel);
+                    if (opt == 0) return mode;
+                }
+            }
+        }
+    }
+    return origCurrentDisplayZoomMode
+        ? ((id (*)(id, SEL))origCurrentDisplayZoomMode)(object, selector)
+        : nil;
+}
+
+static void marbleIgnoreSetDisplayZoomMode3(id object, SEL selector, id mode, id url, BOOL transition)
+{
+    (void)object;
+    (void)selector;
+    (void)mode;
+    (void)url;
+    (void)transition;
+}
+
+static void marbleIgnoreSetDisplayZoomMode2(id object, SEL selector, id mode, id url)
+{
+    (void)object;
+    (void)selector;
+    (void)mode;
+    (void)url;
+}
+
+static void installDisplayZoomModes(void)
+{
+    if (installedDisplayZoom == 15) return;
+    if (!(installedDisplayZoom & 1)) {
+        Class modeCls = objc_lookUpClass("DBSDisplayZoomMode");
+        Method m = modeCls ? class_getInstanceMethod(modeCls, sel_registerName("size")) : NULL;
+        if (structReturnMatches(m, "=dd}")) {
+            IMP cur = method_getImplementation(m);
+            if (cur != (IMP)marbleDisplayZoomModeSize) origDisplayZoomModeSize = cur;
+            method_setImplementation(m, (IMP)marbleDisplayZoomModeSize);
+            installedDisplayZoom |= 1;
+        }
+    }
+    Class ctrlCls = objc_lookUpClass("DBSDisplayZoomConfigurationController");
+    if (!ctrlCls) return;
+    if (!(installedDisplayZoom & 2)) {
+        Method m = class_getInstanceMethod(ctrlCls, sel_registerName("currentDisplayZoomMode"));
+        if (signature(m, '@', 0, "")) {
+            IMP cur = method_getImplementation(m);
+            if (cur != (IMP)marbleCurrentDisplayZoomMode) origCurrentDisplayZoomMode = cur;
+            method_setImplementation(m, (IMP)marbleCurrentDisplayZoomMode);
+            installedDisplayZoom |= 2;
+        }
+    }
+    if (!(installedDisplayZoom & 4)) {
+        Method m = class_getInstanceMethod(ctrlCls, sel_registerName("setDisplayZoomMode:withRelaunchURL:transitionWithScreenshot:"));
+        if (signature(m, 'v', 3, "@@B")) {
+            method_setImplementation(m, (IMP)marbleIgnoreSetDisplayZoomMode3);
+            installedDisplayZoom |= 4;
+        }
+    }
+    if (!(installedDisplayZoom & 8)) {
+        Method m = class_getInstanceMethod(ctrlCls, sel_registerName("setDisplayZoomMode:withRelaunchURL:"));
+        if (signature(m, 'v', 2, "@@")) {
+            method_setImplementation(m, (IMP)marbleIgnoreSetDisplayZoomMode2);
+            installedDisplayZoom |= 8;
+        }
+    }
+}
+
 static void installDisplayRadii(void)
 {
+    installSplitIconSizes();
+    installDisplayZoomModes();
     if (installedRadii == 255) return;
     if (!(installedRadii & 1)) {
         Class screen = objc_lookUpClass("UIScreen");
@@ -416,7 +468,7 @@ static void installDisplayRadii(void)
             installedRadii |= 128;
         }
     }
-    installStatusBarPolicy();
+    installedRadii |= 32;
     if (strcmp(getprogname(), "SpringBoard")) { installedRadii |= 30; return; }
     installLayerPositionGuard();
     installAperturePolicy();
@@ -471,7 +523,7 @@ static void purgeStaleIconCacheOnce(void)
         strcmp(prog, "lsd") != 0 &&
         strcmp(prog, "iconservicesagent") != 0) return;
     const char *stampDir = "/private/var/mobile/Library/Caches/org.unixnu.metal";
-    const char *stampPath = "/private/var/mobile/Library/Caches/org.unixnu.metal/.iconscache-purged-v117";
+    const char *stampPath = "/private/var/mobile/Library/Caches/org.unixnu.metal/.iconscache-purged-v123";
     (void)mkdir(stampDir, 0755);
     int fd = open(stampPath, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (fd < 0) return;
@@ -496,11 +548,86 @@ static void purgeStaleIconCacheOnce(void)
 
 #include "MarbleMotionUI.inc"
 
+#if TARGET_OS_IPHONE
+#define MARBLE_DYLD_INTERPOSE(_replacement, _replacee) \
+    __attribute__((used)) static struct { const void *replacement; const void *replacee; } \
+    _marble_interpose_##_replacee __attribute__((section("__DATA,__interpose"))) = { \
+        (const void *)(unsigned long)&_replacement, \
+        (const void *)(unsigned long)&_replacee \
+    };
+
+extern CFTypeRef MGCopyAnswer(CFStringRef, CFDictionaryRef);
+extern CFDictionaryRef MGCopyMultipleAnswers(CFArrayRef, CFDictionaryRef);
+
+static CFTypeRef marbleDisplayAnswerForKey(CFStringRef key)
+{
+    if (!key || CFGetTypeID(key) != CFStringGetTypeID()) return NULL;
+    if (CFEqual(key, CFSTR("main-screen-scale"))) {
+        float scale = 2.0f;
+        return CFNumberCreate(kCFAllocatorDefault, kCFNumberFloat32Type, &scale);
+    }
+    if (CFEqual(key, CFSTR("artwork-scale-factor"))) {
+        int32_t scale = 2;
+        return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &scale);
+    }
+    if (CFEqual(key, CFSTR("main-screen-width"))) {
+        int32_t val = 786;
+        return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &val);
+    }
+    if (CFEqual(key, CFSTR("main-screen-height"))) {
+        int32_t val = 1704;
+        return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &val);
+    }
+    if (CFEqual(key, CFSTR("main-screen-pitch"))) {
+        int32_t val = 307;
+        return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &val);
+    }
+    return NULL;
+}
+
+static CFTypeRef marbleMGCopyAnswer(CFStringRef key, CFDictionaryRef options)
+{
+    CFTypeRef val = marbleDisplayAnswerForKey(key);
+    if (val) return val;
+    return MGCopyAnswer(key, options);
+}
+
+static CFDictionaryRef marbleMGCopyMultipleAnswers(CFArrayRef keys, CFDictionaryRef options)
+{
+    CFDictionaryRef result = MGCopyMultipleAnswers(keys, options);
+    if (!keys || !result) return result;
+    static const CFStringRef kKeys[5] = {
+        CFSTR("main-screen-scale"),
+        CFSTR("artwork-scale-factor"),
+        CFSTR("main-screen-width"),
+        CFSTR("main-screen-height"),
+        CFSTR("main-screen-pitch"),
+    };
+    CFMutableDictionaryRef mutable = NULL;
+    for (unsigned i = 0; i < 5; ++i) {
+        if (!CFDictionaryContainsKey(result, kKeys[i])) continue;
+        CFTypeRef val = marbleDisplayAnswerForKey(kKeys[i]);
+        if (!val) continue;
+        if (!mutable) mutable = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, result);
+        if (mutable) CFDictionarySetValue(mutable, kKeys[i], val);
+        CFRelease(val);
+    }
+    if (!mutable) return result;
+    CFRelease(result);
+    return mutable;
+}
+
+MARBLE_DYLD_INTERPOSE(marbleMGCopyAnswer, MGCopyAnswer)
+MARBLE_DYLD_INTERPOSE(marbleMGCopyMultipleAnswers, MGCopyMultipleAnswers)
+#endif
+
 __attribute__((constructor)) static void initialize(void)
 {
     installMotionUI();
 #ifdef MARBLE_DISPLAY_RADIUS
+#if TARGET_OS_IPHONE
     installIdleAperture();
+#endif
     installDisplayRadii();
 #endif
     purgeStaleIconCacheOnce();

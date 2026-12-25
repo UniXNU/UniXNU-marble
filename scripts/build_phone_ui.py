@@ -17,7 +17,7 @@ def build_phone_ui_dylib(out_dir: Path, bundle: Path, sdk: str) -> Path:
         f"-DMARBLE_DISPLAY_RADIUS={display_layout()['corner_radius_points']}",
         DEVICE / 'package/MarblePhoneUI.m',
         DEVICE / 'package/MarbleIdlePolicy.m',
-        '-lobjc', '-framework', 'CoreFoundation', '-framework', 'IOKit',
+        '-lobjc', '-lMobileGestalt', '-framework', 'CoreFoundation', '-framework', 'IOKit',
         '-Wl,-reexport_framework,Foundation',
         '-install_name', '@loader_path/MarblePhoneUI.dylib',
         '-compatibility_version', '300.0.0', '-current_version', '300.0.0',

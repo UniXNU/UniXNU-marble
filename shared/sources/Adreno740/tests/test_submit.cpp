@@ -31,7 +31,8 @@ extern "C" boolean_t PE_parse_boot_argn(const char *name,void *out,int len)
     }
     return 0;
 }
-IOReturn NativeAdrenoQueryCpu4K(NativeAdrenoCpuState *out)
+size_t NativeAdrenoCpuPageBytes() { return 4096; }
+IOReturn NativeAdrenoQueryCpuPages(NativeAdrenoCpuState *out)
 {CHECK(out);*out={};return kIOReturnSuccess;}
 IOReturn NativeAdrenoMaintainOwnedPages(void *mapping,size_t bytes,NativeAdrenoCacheOperation op)
 {

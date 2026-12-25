@@ -9,10 +9,12 @@
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMpowerState.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSCollectionIterator.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
+#include <string.h>
 #include <mach/kmod.h>
 #include <sys/proc.h>
 
@@ -25,6 +27,8 @@ void native_marble_display_backlight_state(bool);
 bool native_marble_sample_als_patch(uint8_t rgbOut[3]) __attribute__((weak));
 volatile uint32_t marble_backlight_stats[8];
 volatile uint32_t marble_backlight_request[4];
+volatile uint32_t marble_backlight_other[4];
+char marble_backlight_other_key[32];
 void native_marble_backlight_start(void);
 void native_backlight_static_init(void) __asm__("__GLOBAL__sub_I_MarbleBacklight.cpp");
 }
@@ -62,9 +66,11 @@ class MarbleBacklight : public IOService {
     unsigned wakeRetries=0;
 
     void retryWake() {
-        if (systemOn && !offRequested && wakeRetries<2) {
-            ++wakeRetries;
-            timer->setTimeoutMS(16);
+        // Match QcomDsiBacklight: 20 rapid retries (50 ms), then 200 ms polling
+        // while the system stays awake and unblanked.
+        if (systemOn && !offRequested) {
+            if (wakeRetries < 20) ++wakeRetries;
+            timer->setTimeoutMS(wakeRetries <= 20 ? 50 : 200);
         }
     }
 
@@ -77,10 +83,7 @@ class MarbleBacklight : public IOService {
         if (on) native_marble_display_backlight_state(true);
         const IOReturn status=native_legacy_panel_power(on);
         marble_backlight_stats[6]=status;
-        if (status!=kIOReturnSuccess) {
-            if (on) native_marble_display_backlight_state(false);
-            return status;
-        }
+        if (status!=kIOReturnSuccess) return status;
         asleep=!on;
         if (!on) level=0;
         __atomic_store_n(&marble_backlight_stats[7],uint32_t(on),__ATOMIC_RELEASE);
@@ -153,6 +156,9 @@ class MarbleBacklight : public IOService {
             marble_motion_panel[0]=rc;
             if (!rc) {
                 __atomic_store_n(&marble_motion_blank,1,__ATOMIC_RELEASE);
+                self->level=0;
+                __atomic_store_n(&marble_backlight_stats[7],0u,__ATOMIC_RELEASE);
+                self->publishLevel(0);
                 native_touch_publish(0,nullptr);++marble_motion_panel[1];
             }
         }
@@ -178,6 +184,10 @@ class MarbleBacklight : public IOService {
                 const auto rc=native_legacy_panel_power(1);
                 marble_motion_panel[0]=rc;
                 if (rc && ++marble_motion_panel[3]<=3) {self->timer->setTimeoutMS(80);return;}
+                if (!rc) {
+                    __atomic_store_n(&marble_backlight_stats[7],1u,__ATOMIC_RELEASE);
+                    (void)self->writeLevel(self->goal);
+                }
             }
             marble_motion_panel[3]=0;++marble_motion_panel[2];
             __atomic_store_n(&marble_motion_blank,0,__ATOMIC_RELEASE);
@@ -239,6 +249,9 @@ class MarbleBacklight : public IOService {
         self->rampTotal=0;self->rampStep=0;
         // A dark wake restores device power, not the user's display state.
         // Only a positive brightness request clears a CoreBrightness blank.
+#if defined(MARBLE_IOS27)
+        if (on && __atomic_load_n(&marble_motion_blank,__ATOMIC_ACQUIRE)) return kIOReturnSuccess;
+#endif
         const bool panelOn = on && !self->offRequested;
         if (panelOn) self->goal=self->resumeLevel;
         IOReturn status=self->setPanelPower(panelOn);
@@ -291,10 +304,8 @@ public:
         return true;
     }
     IOReturn setPowerState(unsigned long state,IOService *) override {
+        ++marble_backlight_other[3];
         if (state>1 || !loop) return kIOPMAckImplied;
-#if defined(MARBLE_IOS27)
-        if (state && __atomic_load_n(&marble_motion_blank,__ATOMIC_ACQUIRE)) return kIOPMAckImplied;
-#endif
         (void)loop->runAction(setSystemPower,this,reinterpret_cast<void *>(state));
         return kIOPMAckImplied;
     }
@@ -328,13 +339,31 @@ public:
         uint32_t target,raw,kind;bool off=false;
         if (auto *number=OSDynamicCast(OSNumber,properties->getObject("brightness-nits"))) {
             const int32_t fixed=int32_t(number->unsigned32BitValue());
-            raw=uint32_t(fixed);kind=1;off=fixed==0;
+            raw=uint32_t(fixed);kind=1;off=fixed<=0;
             target=fixed<=int32_t(kMinNits<<16)?kMin:
                 clamp(kMin+uint64_t(fixed-(kMinNits<<16))*(kMax-kMin)/((kMaxNits-kMinNits)<<16));
         } else if (auto *number=OSDynamicCast(OSNumber,properties->getObject("brightness"))) {
             const int32_t value=int32_t(number->unsigned32BitValue());target=clamp(value<0?kMin:uint32_t(value));
             raw=uint32_t(value);kind=2;off=value==0;
-        } else return kIOReturnSuccess;
+        } else {
+            ++marble_backlight_other[0];
+            if (auto *iter=OSCollectionIterator::withCollection(properties)) {
+                while (auto *k=OSDynamicCast(OSSymbol,iter->getNextObject())) {
+                    const char *name=k->getCStringNoCopy();
+                    if (!name) continue;
+                    strncpy(marble_backlight_other_key,name,sizeof(marble_backlight_other_key)-1);
+                    marble_backlight_other_key[sizeof(marble_backlight_other_key)-1]='\0';
+                    if (auto *n=OSDynamicCast(OSNumber,properties->getObject(k))) {
+                        marble_backlight_other[1]=n->unsigned32BitValue();marble_backlight_other[2]=1;
+                    } else if (auto *b=OSDynamicCast(OSBoolean,properties->getObject(k))) {
+                        marble_backlight_other[1]=b->getValue()?1u:0u;marble_backlight_other[2]=2;
+                    } else marble_backlight_other[2]=3;
+                    break;
+                }
+                iter->release();
+            }
+            return kIOReturnSuccess;
+        }
         uint32_t ms=0;
         if (auto *fade=OSDynamicCast(OSNumber,properties->getObject("FadePeriod"))) {
             const uint64_t value=(uint64_t(fade->unsigned32BitValue())*1000)>>16;ms=value>5000?5000:uint32_t(value);

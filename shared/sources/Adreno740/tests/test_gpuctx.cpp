@@ -8,7 +8,8 @@
 #include <cstring>
 #include <vector>
 #define CHECK(x) do {if(!(x)){std::fprintf(stderr,"line %d: %s\n",__LINE__,#x);std::exit(1);}}while(0)
-IOReturn NativeAdrenoQueryCpu4K(NativeAdrenoCpuState *state)
+size_t NativeAdrenoCpuPageBytes() { return 4096; }
+IOReturn NativeAdrenoQueryCpuPages(NativeAdrenoCpuState *state)
 {CHECK(state);*state={};return kIOReturnSuccess;}
 /* Maintenance through a kernel mapping: every call, with its operation and size. */
 struct Call {void *mapping;size_t bytes;unsigned op;};

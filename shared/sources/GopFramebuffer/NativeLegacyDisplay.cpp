@@ -9,6 +9,8 @@ extern "C" int sheng_dpu_vblank_register(void (*)(void *),void *);
 extern "C" void sheng_dpu_vblank_arm(bool);
 extern "C" uint64_t sheng_dpu_vblank_last_abs(void);
 extern "C" uint64_t native_marble_vblank_count(void);
+extern "C" bool sheng_dpu_vblank_faulted(void);
+extern "C" volatile uint32_t marble_vblank_diag[10];
 #include "../../../package/MarbleUbwc.h"
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Reuse the unchanged original generic framebuffer implementation. Unknown
@@ -22,6 +24,7 @@ extern "C" uint64_t native_marble_vblank_count(void);
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <kern/clock.h>
 #include <sys/proc.h>
 #include <IOKit/pwr_mgt/IOPM.h>
@@ -545,7 +548,9 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
         mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
         directOn=true;
-        multiLayer=directMask==1u && !directOffsets[0] && directPipes[0]==0x4000;
+        unsigned wantMl=1;
+        PE_parse_boot_argn("marble-multilayer",&wantMl,sizeof(wantMl));
+        multiLayer=(wantMl==1);
         if(multiLayer)mixer.capture(mdp);
         directScale=mode>=3 && &native_gop_direct_scale && &native_gop_direct_scale_supported;
         gDirectDisplay=this;
@@ -660,6 +665,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             if(frame)frame->scene.plane[l]={};
             if(!surf)continue;
             if(!surf->metaCast("IOSurface"))return false;
+            // Disassembly-proven iOS 27 per-layer fields unsupported by SM7475 DPU scanout
+            // (GopFramebuffer PR #28): rotation, UI edge blend mode > 1, soft edge coverage, EDR.
+            if(word(0x268u+l*4u)!=0u || word(0x214u+l*4u)>1u ||
+               (word(0x258u+l*4u)&0x7fffffffu)!=0u || (bytes[0x22du+l*9u+8u]&1u)!=0u)return false;
             const uint32_t fmt=native_legacy_surface_format(surf),planes=native_legacy_surface_planes(surf);
             const bool half=nativeHalf(fmt,planes);
             if(!nativeBgra(fmt,planes) && !half && !(fmt==native_dpu::kFmtL10r && !planes))return false;
@@ -668,15 +677,27 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             memcpy(dst,bytes+kRequestRect1+l*16,sizeof(dst));
             native_dpu::Geometry geom{};
             if(!native_legacy_rect_in_bounds(src,native_legacy_surface_width(surf),native_legacy_surface_height(surf)) ||
+               !native_legacy_rect_in_bounds(dst,w,h) ||
+               dst[2]>src[2]*4u || src[2]>dst[2]*4u || dst[3]>src[3]*4u || src[3]>dst[3]*4u ||
                !MarbleDisplay::geometry(src,dst,w,h,geom))return false;
             auto *mem=native_legacy_surface_descriptor(surf);
             const uint64_t stride=native_legacy_surface_stride(surf);
-            if(!mem || !mem->metaCast("IOMemoryDescriptor") || mem->getLength()>(32ull<<20) || stride>UINT16_MAX ||
+            if(!mem || !mem->metaCast("IOMemoryDescriptor") || mem->getLength()>(32ull<<20) ||
+               stride>UINT16_MAX || (stride&3u) ||
+               stride*(uint64_t(src[1])+src[3])>UINT32_MAX ||
                !native_legacy_surface_bounds_bpp(src[0]+src[2],src[1]+src[3],half?8:4,stride,
                     native_legacy_surface_allocation(surf),mem->getLength()))return false;
             if(frame) {
                 const int slot=directSlot(surf,mem);
-                if(slot<0 || (directSlots[slot].ubwcActive && !nativeBgra(fmt,planes)))return false;
+                if(slot<0)return false;
+                const DirectSlot &ds=directSlots[slot];
+                const bool ubwcModeOn=&native_marble_dpu_ubwc_mode && native_marble_dpu_ubwc_mode()>0;
+                if(ds.ubwcActive) {
+                    const bool pitchOk=ds.compDesc?(stride<=ds.ubwcPixPitch):(stride==ds.ubwcPixPitch);
+                    if(!ubwcModeOn || !nativeBgra(fmt,planes) || !pitchOk ||
+                       !MarbleUbwc::covers(ds.ubwcTotal,ds.ubwcPixOff,ds.ubwcPixPitch,ds.ubwcFlagPitch,
+                                           geom.sx+geom.sw,geom.sy+geom.sh))return false;
+                }
                 frame->scene.plane[l]={slot,uint32_t(stride),fmt,geom};
             }
         }
@@ -707,6 +728,10 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     }
     uint64_t copyRequestId=0;
     bool kickScene(const OriginalLegacySwapRequest *request) {
+        if(!native_legacy_prepare_scanout()) {
+            native_legacy_transfer_observed(kIOReturnNotReady,request,0);
+            finishTransfer(request,true);return true;
+        }
         const auto id=traceId(request);
         if(copyRequestId==id)return false;
         if(copyRequestId)copyRequestId=0;
@@ -745,23 +770,26 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         native_dpu::LayerDesc layers[MarbleDisplay::layers]{};
         for(unsigned i=0;i<MarbleDisplay::layers;++i) {
             const auto &p=scene.plane[i];
-            if(mixer.live && lastBackendLayout.ubwc[i].active)recordPipeErrors(directPipes[i]);
+            if((mixer.live && lastBackendLayout.ubwc[i].active) ||
+               (p.slot>=0 && directSlots[p.slot].ubwcActive))recordPipeErrors(directPipes[i]);
             if(p.slot<0)continue;
             const DirectSlot &s=directSlots[p.slot];
             auto &l=layers[i];
             l.active=true;l.geom=p.geom;l.format=p.format;l.stride=p.stride;l.iova=s.iova;
             if(p.format==native_dpu::kFmtRgba16f)l.transfer=halfOfferFormat()!=NGP_RGBA16F_ENCODED;
-            if(s.ubwcActive) {
+            const bool useUbwc=s.ubwcActive && &native_marble_dpu_ubwc_mode && native_marble_dpu_ubwc_mode()>0;
+            if(useUbwc) {
                 l.iova=s.ubwcIova;l.stride=s.ubwcPixPitch;
                 l.ubwc={true,s.ubwcPixOff,s.ubwcPixPitch,s.ubwcFlagPitch,s.ubwcTotal};
                 ++native_legacy_ubwc_stats[0];
             } else ++native_legacy_ubwc_stats[1];
         }
+        const bool anyActive=layers[0].active||layers[1].active||layers[2].active||layers[3].active;
         const auto layout=native_dpu::FetchLayout::fromLayers(layers,MarbleDisplay::layers);
-        const bool fast=mixer.live && hasBackendLayout && mixer.lastBg==scene.background && layout.matches(lastBackendLayout);
+        const bool fast=anyActive && mixer.live && hasBackendLayout && mixer.lastBg==scene.background && layout.matches(lastBackendLayout);
         if(fast)++fastFlips;
         pendingFlush=mixer.program(mdp,layers,scene.background,fast);
-        lastBackendLayout=layout;hasBackendLayout=true;
+        lastBackendLayout=layout;hasBackendLayout=anyActive;
         __asm__ volatile("dsb sy" ::: "memory");
         mdp[kCtlFlush/4]=pendingFlush;
         __asm__ volatile("dsb sy" ::: "memory");
@@ -1274,7 +1302,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             lastHardwareEdge=hwTs;
         }
         if(gopVsyncPll)vsyncPllAnchor=now;
-        if(armed.valid() && latchTimer){latchTimer->cancelTimeout();latchTick();}
+        if(armed.valid() && latchTimer){latchTimer->cancelTimeout();latchCoarseWake=false;latchTick();}
         if(vsyncArmed && vsyncWanted() && vsyncTimer) {
             if(lastVsyncSent && (now<=lastVsyncSent || now-lastVsyncSent<vsyncInterval/2))return;
             lastVsyncSent=now;
@@ -1311,14 +1339,26 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     void vsyncTick() {
         vsyncArmed=false;
         if(!vsyncTimer)return;
+        if(native_gop_scanout_is_parked())return;
         if(!vsyncWanted()){if(gopHwVblank && !armed.valid())sheng_dpu_vblank_arm(false);native_legacy_vsync_observed(2,vsyncHz);return;}
+        if(gopHwVblank)++marble_vblank_diag[9];
         const uint64_t now=mach_absolute_time();
         if(lastVsyncSent && now-lastVsyncSent<vsyncInterval/2) {
-            vsyncNext=lastVsyncSent+vsyncInterval;vsyncArmed=true;vsyncTimer->wakeAtTime(vsyncNext);return;
+            vsyncNext=lastVsyncSent+vsyncInterval;vsyncArmed=true;
+            if(gopHwVblank && !sheng_dpu_vblank_faulted()) {
+                uint64_t wd=0;nanoseconds_to_absolutetime(25000000ull,&wd);
+                vsyncTimer->wakeAtTime(now+wd);
+            } else vsyncTimer->wakeAtTime(vsyncNext);
+            return;
         }
         lastVsyncSent=now;
         native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
         native_legacy_vsync_observed(1,vsyncHz);
+        if(gopHwVblank && !sheng_dpu_vblank_faulted()) {
+            uint64_t wd=0;nanoseconds_to_absolutetime(25000000ull,&wd);
+            vsyncNext=now+vsyncInterval;vsyncArmed=true;vsyncTimer->wakeAtTime(now+wd);
+            return;
+        }
         vsyncNext+=vsyncInterval;
         if(vsyncNext<=now){vsyncNext=now+vsyncInterval;native_legacy_vsync_observed(3,vsyncHz);}
         if(gopVsyncPll && vsyncInterval && vsyncPllMaxSlew && vsyncPllAnchor &&
@@ -1440,7 +1480,18 @@ public:
         self->setProperty("NativeScanoutMaxUs",native_adreno_scanout_waits[3],32);
         self->setProperty("NativeBothRingsIdle",native_legacy_fence_fast[2],32);
         self->setProperty("NativeFastFlips",self->fastFlips,64);
+        self->setProperty("NativeMultiLayer", uint32_t(self->multiLayer), 32);
         self->setProperty("NativeVblankIRQs",native_marble_vblank_count(),64);
+        self->setProperty("NativeVblankInstalled",marble_vblank_diag[0],32);
+        self->setProperty("NativeVblankWanted",marble_vblank_diag[1],32);
+        self->setProperty("NativeVblankFaulted",marble_vblank_diag[2],32);
+        self->setProperty("NativeVblankSpurious",marble_vblank_diag[3],32);
+        self->setProperty("NativeVblankUnderrun",marble_vblank_diag[4],32);
+        self->setProperty("NativeVblankReadback",marble_vblank_diag[5],32);
+        self->setProperty("NativeVblankLastMdss",marble_vblank_diag[6],32);
+        self->setProperty("NativeVblankLastMdp",marble_vblank_diag[7],32);
+        self->setProperty("NativeVblankLastDsi",marble_vblank_diag[8],32);
+        self->setProperty("NativeVblankFallback",marble_vblank_diag[9],32);
         self->setProperty("NativeLinearFlips",native_legacy_ubwc_stats[1],32);
         self->setProperty("NativeUbwcFlips", native_legacy_ubwc_stats[0], 32);
         self->setProperty("NativeUbwcDataErr", native_legacy_ubwc_stats[2], 32);
@@ -1515,10 +1566,26 @@ public:
         OSSafeReleaseNULL(count);OSSafeReleaseNULL(layers);
         if(multiLayer) {
             setProperty("IOMFBDisableFlip",kOSBooleanTrue);
-            if(&native_marble_dpu_ubwc_mode && native_marble_dpu_ubwc_mode()>0) {
-                setProperty("IOMFBMaxCompressedSizeInBytes",32ULL<<20,64);
-                setProperty("IOMFBCompressionSupport",1ULL,32);
-                setProperty("IOMFBAsyncRGBCompressionSupport",0ULL,32);
+        }
+        if(&native_marble_dpu_ubwc_mode && native_marble_dpu_ubwc_mode()>0) {
+            constexpr uint64_t kMaxComp=32ULL<<20;
+            setProperty("IOMFBMaxCompressedSizeInBytes",kMaxComp,64);
+            setProperty("IOMFBCompressionSupport",1ULL,32);
+            setProperty("IOMFBAsyncRGBCompressionSupport",0ULL,32);
+            if(OSDictionary *srcOrig=OSDynamicCast(OSDictionary,getProperty("IOMFBMaxSrcPixels"))) {
+                if(OSDictionary *srcCopy=OSDictionary::withDictionary(srcOrig)) {
+                    OSNumber *nBytes=OSNumber::withNumber(kMaxComp,64);
+                    OSNumber *nComp=OSNumber::withNumber(1ULL,32);
+                    OSNumber *nAsync=OSNumber::withNumber(0ULL,32);
+                    if(nBytes && nComp && nAsync &&
+                       srcCopy->setObject("IOMFBMaxCompressedSizeInBytes",nBytes) &&
+                       srcCopy->setObject("IOMFBCompressionSupport",nComp) &&
+                       srcCopy->setObject("IOMFBAsyncRGBCompressionSupport",nAsync)) {
+                        setProperty("IOMFBMaxSrcPixels",srcCopy);
+                    }
+                    OSSafeReleaseNULL(nBytes);OSSafeReleaseNULL(nComp);OSSafeReleaseNULL(nAsync);
+                    srcCopy->release();
+                }
             }
         }
     }
@@ -1923,6 +1990,7 @@ public:
         if(enabled==1 && logicalPM && primary && bootMapping && request) {
             reason=2;OSObject *surfaces[4]={};memcpy(surfaces,bytes+kRequestSurfaces,sizeof(surfaces));surface=surfaces[0];
             uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+            syncDisplayScaleForCanvas(width,height);
             if(multiLayer) {
                 reason=3;
                 accepted=readScene(request,nullptr);
@@ -1935,7 +2003,9 @@ public:
                 const bool rectangles=native_legacy_full_frame_rects(sourceRect,destinationRect,width,height,
                     (uint32_t)native_legacy_surface_width(surface),(uint32_t)native_legacy_surface_height(surface));
                 bool options=true;for(unsigned offset=kRequestOptions;offset<=kRequestOptions+8;offset+=4)options=options && word(offset)==0;
-                if(width && height && rectangles && options && word(kRequestDims)==width && word(kRequestDims+4)==height) {
+                const bool layer0Ok=word(0x268u)==0u && word(0x214u)<=1u &&
+                                    (word(0x258u)&0x7fffffffu)==0u && (bytes[0x22du+8u]&1u)==0u;
+                if(width && height && rectangles && options && layer0Ok && word(kRequestDims)==width && word(kRequestDims+4)==height) {
                     reason=4;
                     IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
                     // A surface larger than the display (rows or lines padded to the GPU's alignment) is accepted: only the visible rectangle,
@@ -1972,8 +2042,44 @@ public:
     // The original slot-188 caller passes a uint32_t output and consumes an
     // IOReturn. Its implementation assumes an AppleARMIODevice provider.
     // Query our actual generic provider instead; GOP supplies no dot pitch.
+    uint32_t syncedCanvasScale=0;
+    void syncDisplayScaleForCanvas(uint32_t,uint32_t) {
+        // Locked single display mode: 786x1704 @ 2x (393x852 pt, 3x UI size).
+        uint32_t width=786u,height=1704u,targetScale=2u,targetPitch=307u;
+        if(syncedCanvasScale==targetScale)return;
+        syncedCanvasScale=targetScale;
+        if(IORegistryEntry *chosen=IORegistryEntry::fromPath("/chosen",gIODTPlane)) {
+            uint32_t dims[2]={width,height};
+            chosen->setProperty("display-scale",&targetScale,sizeof(targetScale));
+            chosen->setProperty("dot-pitch",&targetPitch,sizeof(targetPitch));
+            chosen->setProperty("marble-display-size",dims,sizeof(dims));
+            chosen->release();
+        }
+        if(IORegistryEntry *product=IORegistryEntry::fromPath("/product",gIODTPlane)) {
+            product->setProperty("artwork-scale-factor",&targetScale,sizeof(targetScale));
+            product->release();
+        }
+        if(IOService *provider=getProvider()) {
+            uint32_t dims[2]={width,height};
+            provider->setProperty("dot-pitch",&targetPitch,sizeof(targetPitch));
+            provider->setProperty("marble-display-size",dims,sizeof(dims));
+        }
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    // Reject runtime canvas resizes so IOMFB stays locked at 786x1704 @ 2x.
+    void opaque355() override {
+        auto *base=reinterpret_cast<unsigned char *>(this);
+        const uint64_t zero=0;
+        memcpy(base+0x1dc4,&zero,sizeof(zero));
+        base[0x1dd2]=0;
+        syncDisplayScaleForCanvas(786u,1704u);
+    }
+#pragma clang diagnostic pop
     IOReturn getDotPitch(uint32_t *pitch) override {
         if(!pitch)return kIOReturnBadArgument;
+        uint32_t dw=0,dh=0;getDisplayDimensions(&dw,&dh);
+        syncDisplayScaleForCanvas(dw,dh);
         *pitch=0;IOService *provider=getProvider();if(!provider)return kIOReturnNotReady;
         OSObject *property=provider->getProperty("dot-pitch");
         if(!property)return kIOReturnNotFound;
@@ -1988,6 +2094,8 @@ public:
         *count=0;*mask=0;bzero(key,64);return kIOReturnUnsupported;
     }
     IOReturn newUserClient(task_t task,void *security,UInt32 type,IOUserClient **client) override {
+        uint32_t dw=0,dh=0;getDisplayDimensions(&dw,&dh);
+        syncDisplayScaleForCanvas(dw,dh);
         native_legacy_client_enter(task,type);
         IOReturn status=IOMobileFramebufferLegacy::newUserClient(task,security,type,client);
         native_legacy_client_observed(status,status==kIOReturnSuccess && client?*client:nullptr);return status;
@@ -2052,6 +2160,8 @@ extern "C" void native_legacy_direct_resumed(void) {
         self->period.reset();self->lastHardwareEdge=0;self->lastVsyncSent=0;
         self->resumeRetries=0;
         self->flushDeferredDirect();
+        if(self->gopHwVblank)sheng_dpu_vblank_arm(self->vsyncWanted() || self->armed.valid());
+        if(!self->vsyncArmed && self->vsyncWanted())self->armVsync();
         return kIOReturnSuccess;
     };
     if(IOWorkLoop *loop=display->getWorkLoop())loop->runAction(resume,display);

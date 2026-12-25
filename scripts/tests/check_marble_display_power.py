@@ -21,6 +21,7 @@ using IOReturn = int;
 constexpr IOReturn kIOReturnSuccess = 0;
 constexpr uint32_t kMin = 4, kMax = 4095, kInitial = 0x133;
 struct OSObject {};
+struct OSData { static OSData *withBytes(const void *, unsigned) { return nullptr; } void release() {} };
 struct IOTimerEventSource { unsigned scheduled=0; void setTimeoutMS(unsigned) { ++scheduled; } };
 static volatile uint32_t marble_backlight_stats[8];
 static std::vector<unsigned> power, brightness, levels, notifications;
@@ -38,6 +39,7 @@ static void native_marble_display_backlight_state(bool on) {
 }
 struct MarbleBacklight : OSObject {
     IOTimerEventSource *timer = nullptr;
+    void setProperty(const char *, OSData *) {}
     static uint32_t clamp(uint64_t n) { return n < kMin ? kMin : n > kMax ? kMax : uint32_t(n); }
     static void publishLevel(uint32_t n) { levels.push_back(n); }
 '''
@@ -104,7 +106,7 @@ int main() {
     request(backlight, 750);
     MarbleBacklight::update(&backlight, nullptr);
     MarbleBacklight::update(&backlight, nullptr);
-    assert(timer.scheduled == 2 && backlight.asleep);
+    assert(timer.scheduled == 3 && backlight.asleep);
     failPower = 0;
     request(backlight, 800);
     assert(!backlight.asleep && levels.back() == 800);

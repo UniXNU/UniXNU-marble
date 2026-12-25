@@ -1,0 +1,23 @@
+diff --git a/pexpert/pexpert/arm64/BCM2837.h b/pexpert/pexpert/arm64/BCM2837.h
+index 1111111..2222222 100644
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -18,13 +18,19 @@
+ #define BCM2837
+ #define ARM_ARCH_TIMER
+ 
++#if defined(XNU_ARM64_16K_PAGES) && XNU_ARM64_16K_PAGES
++#define __ARM_16K_PG__ 1
++#endif
++
+ #define __ARM_ARCH__              8
+ #define __ARM_VMSA__              8
+ #define __ARM_VFP__               4
+ #define __ARM_COHERENT_CACHE__    1
+ #define __ARM_DEBUG__             7
++#if !defined(__ARM_16K_PG__)
+ #define __ARM64_PMAP_SUBPAGE_L1__ 1
++#endif
+ /* sheng: the ADT marks A510 cores as an E cluster and the rest as a P cluster, scheduled by Edge. */
+ #define __ARM_AMP__               1
+ 

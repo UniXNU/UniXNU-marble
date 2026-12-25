@@ -30,7 +30,8 @@ extern "C" void native_adreno_submit_rejected(uint32_t stage,uint32_t index,uint
 }
 #define SMMU_BYTES 0x40000
 #define CB 0x22000
-IOReturn NativeAdrenoQueryCpu4K(NativeAdrenoCpuState *out)
+size_t NativeAdrenoCpuPageBytes() { return 4096; }
+IOReturn NativeAdrenoQueryCpuPages(NativeAdrenoCpuState *out)
 {CHECK(out);*out={};return kIOReturnSuccess;}
 IOReturn NativeAdrenoMaintainOwnedPages(void *mapping,size_t bytes,NativeAdrenoCacheOperation op)
 {

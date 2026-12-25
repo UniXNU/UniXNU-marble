@@ -38,7 +38,8 @@ static uint64_t gPhysMaintCalls = 0;
 static std::vector<MaintEvent> gPhysLog;
 static std::vector<MaintEvent> gOwnedLog;
 
-IOReturn NativeAdrenoQueryCpu4K(NativeAdrenoCpuState *out)
+size_t NativeAdrenoCpuPageBytes() { return 4096; }
+IOReturn NativeAdrenoQueryCpuPages(NativeAdrenoCpuState *out)
 { CHECK(out); *out = {}; return kIOReturnSuccess; }
 
 IOReturn NativeAdrenoMaintainOwnedPages(void *mapping, size_t bytes, NativeAdrenoCacheOperation op)

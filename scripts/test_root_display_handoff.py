@@ -56,12 +56,15 @@ static EFI_GRAPHICS_OUTPUT_PROTOCOL gop={&mode};
 static UINT64 ticks;
 static UINT8 *fixtureMdp,*fixtureSmmu;
 static int holdFlush;
-static UINT32 lastDma, lastPayload, packets;
+static UINT32 lastDma, lastPayload, lastDmaBase, lastDmaLen, lastFifo, lastVbif, lastTpg, packets;
 static UINT64 TestCounter(void) {
   if(!holdFlush) *(volatile UINT32 *)(uintptr_t)0xae16018=0;
   volatile UINT32 *dsi=(void *)0xae94000;
   if(dsi[0x90/4]) {
-    lastDma=dsi[0x3c/4];lastPayload=dsi[0x17c/4];packets++;
+    lastDma=dsi[0x3c/4];lastPayload=dsi[0x17c/4];
+    lastDmaBase=dsi[0x48/4];lastDmaLen=dsi[0x4c/4];
+    lastFifo=dsi[0x50/4];lastVbif=dsi[0x1cc/4];lastTpg=dsi[0x15c/4];
+    packets++;
     dsi[0x90/4]=0;dsi[0x1d4/4]=1U<<16;
   }
   (*(volatile UINT32 *)(uintptr_t)0xae360ac)++;
@@ -118,14 +121,30 @@ int main(void) {
   volatile UINT32 *dsi=(void *)0xae94000;
   const UINT32 lp=1U<<26;
   dsi[4/4]=3;dsi[0x3c/4]=lp;dsi[0x28/4]=2400U<<16;dsi[0x2c/4]=2460U<<16;
+  dsi[0x110/4]=0x00200002U;
   assert(PanelBrightness(32)&&!(lastDma&lp)&&lastPayload==0xff200051U);
+  assert(!(dsi[0x110/4]&0xaaaaaaaaU));
   assert(PanelBrightness(1024)&&!(lastDma&lp)&&lastPayload==0xff000451U);
   assert(dsi[0x3c/4]==lp&&dsi[0x100/4]==0);
   assert(PanelPower(FALSE)&&mPanelAsleep&&(lastDma&lp));
+  assert(!(dsi[0x110/4]&0xaaaaaaaaU));
   UINT32 before=packets;
   assert(PanelBrightness(512)&&packets==before);
-  assert(PanelPower(TRUE)&&!mPanelAsleep&&packets==before+3);
+  assert(PanelPower(TRUE)&&!mPanelAsleep&&packets==before+6);
+  assert(!(dsi[0x110/4]&0xaaaaaaaaU));
   assert(PanelBrightness(128)&&!(lastDma&lp));
+  // Memory-DMA long packet path (>64 B TPG FIFO, e.g. 95 B m16t DSC PPS 0x70).
+  dsi[0x48/4]=0x12340000U;dsi[0x4c/4]=16U;dsi[0x50/4]=0x10U;dsi[0x1cc/4]=0x20U;
+  dsi[0x15c/4]=0;dsi[0x110/4]=0x00200002U;
+  assert(!PanelPacketDma(0,100,TRUE));
+  assert(!PanelPacketDma(0x1c000002U,100,TRUE));
+  assert(!PanelPacketDma(0x1c000000U,4,TRUE));
+  assert(PanelPacketDma(0x1c000000U,100,TRUE));
+  assert(lastTpg==0 && lastDmaBase==0x1c000000U && lastDmaLen==100U);
+  assert(lastFifo==(0x10U|(1U<<20)|(1U<<16)) && lastVbif==(0x20U|7U));
+  assert((lastDma&lp) && (lastDma&(1U<<28)));
+  assert(!(dsi[0x110/4]&0xaaaaaaaaU));
+  assert(dsi[0x48/4]==0x12340000U && dsi[0x4c/4]==16U && dsi[0x50/4]==0x10U && dsi[0x1cc/4]==0x20U);
   assert(!MarbleDisplaySetBootRate(120));
   mDisplay->reserved[3]=MARBLE_PANEL_REFRESH_CAP;
   mdp[0x36000/4]=1;mdp[0x36008/4]=1200U<<16;
@@ -153,4 +172,4 @@ with tempfile.TemporaryDirectory(prefix='marble-display-handoff-') as temporary:
     subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
                     '-I', str(ROOT / 'package'), str(program), '-o', str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
-print('RootDisplay: KernelSeed relocation, SMMU and pipe restoration, present, timeout, HS brightness and panel wake passed')
+print('RootDisplay: KernelSeed relocation, SMMU and pipe restoration, present, timeout, HS brightness, DMA long TX and panel wake passed')

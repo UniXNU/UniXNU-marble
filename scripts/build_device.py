@@ -12,7 +12,7 @@ import struct
 import subprocess
 import sys
 from target import (BUILD, DEVICE, INPUTS, KERNEL, OS_VOLUME, OUTPUT, SDK,
-                    SYSTEM, WORKSPACE, IOS_TARGET, digest, save)
+                    SYSTEM, WORKSPACE, IOS_TARGET, PAGE_SIZE, XNU_16K_DIR, digest, save)
 import build_board as board
 import kernel_toolchain as k
 
@@ -91,7 +91,14 @@ def kernel_build():
     arm_cpu_obj = k.compile_source(board.BOOT / 'MarbleCpu.command.json',
                                    board.PKG / 'runtime/ArmCpu27.cpp', incremental=True)
     board.archive_replace(work / 'libArmCpu.a', [arm_cpu_obj])
-    k.link(('marble-gpu','marble-boot','marble-storage','armcpu','armdt-platform'),INPUTS/'kernel/core.a')
+    patched_dt = work / 'ArmDTPlatform.cpp'
+    shutil.copyfile(board.SRC / 'ArmDTPlatform/ArmDTPlatform.cpp', patched_dt)
+    subprocess.run(['patch', '-s', '-p0', str(patched_dt), str(DEVICE / 'patches/board/ArmDTPlatform.patch')], check=True)
+    arm_dt_obj = k.compile_source(board.BOOT / 'MarbleCpu.command.json',
+                                  patched_dt, incremental=False)
+    board.archive_replace(work / 'libArmDTPlatform.a', [arm_dt_obj])
+    core_archive = XNU_16K_DIR / 'obj/RELEASE_ARM64_BCM2837/mach.release.bcm2837.link/mach.release.bcm2837.a'
+    k.link(('marble-gpu','marble-boot','marble-storage','armcpu','armdt-platform'), core_archive)
     native = work/'kernel.native.macho'
     old = KERNEL['root']['systemos_volume_uuid'].encode()
     new = SYSTEM['images']['Cryptex1,SystemOS']['volume_uuid'].encode()
@@ -106,14 +113,15 @@ def kernel_build():
 
 def finish_kernel(fileset):
     import patch_swap_end as swap
-    import patch_dyld_pins as pins
-    collection = pins.Image(fileset.read_bytes())
-    kernel = pins.Image(collection.data, collection.entries['com.apple.kernel'][1])
+    sys.path.insert(0, str(DEVICE / 'shared/sources/XnuPrelink'))
+    from kc_image import Image
+    collection = Image(fileset.read_bytes())
+    kernel = Image(collection.data, collection.entries['com.apple.kernel'][1])
     text = next(seg for seg in kernel.segments if seg['name']=='__TEXT_EXEC')
-    swap.STUB_VA = text['va'] + text['filesize'] - 512
+    swap.STUB_VA = text['va'] + text['filesize'] - 256
     meta = json.loads(fileset.with_suffix('.json').read_text())
     meta['swap_end'] = swap.patch_swap_end(fileset)
-    meta['dyld_pins'] = pins.patch_dyld_pins(fileset,INPUTS/'system/dyld-pins.json')
+    meta['dyld_pins'] = dict(skipped=True, reason='XNU_NATIVE_CS_HASH_CACHE=0')
     old = b'/private/var/db/.marble-ls-bindfs-v4\0'
     fileset.write_bytes(fileset.read_bytes().replace(old,old.replace(b'v4',b'v9')))
     meta.update(ls_marker='v9',candidate_sha256=digest(fileset))
@@ -215,12 +223,70 @@ def install_wallpapers(files, info):
     info['wallpaper'] = report
 
 
+def resign_addon_binaries(files, info, pagesize):
+    """Re-sign non-Apple Mach-O binaries inside runtime.gpuaddon at pagesize and update retired/added CDHashes."""
+    stock_hal = 'haptics-hal/'
+    keep_hal = 'haptics-hal/MarbleHaptics.driver/MarbleHaptics'
+    bundle_prefix = 'addons/NativeAdrenoMetal.bundle/'
+    rebuilt_skip = {
+        bundle_prefix + 'NativeAdrenoMetal',
+        bundle_prefix + 'MarblePhoneUI.dylib',
+        bundle_prefix + 'MarblePowerThreads.dylib',
+    }
+    retired = set()
+    added = set()
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='resign-', dir=runtime) as td:
+        tmp = Path(td)
+        for key in sorted(files):
+            if key in rebuilt_skip:
+                continue
+            if key.startswith(('haptics-hal/', 'wired-hal/')) and key != keep_hal:
+                continue
+            mode, data = files[key]
+            if len(data) < 4 or data[:4] not in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca'):
+                continue
+            bin_path = tmp / Path(key).name
+            bin_path.write_bytes(data)
+            bin_path.chmod(mode or 0o755)
+            old_info = subprocess.run(['codesign', '--display', '--verbose=4', str(bin_path)],
+                                      capture_output=True, text=True, check=True).stderr
+            old_hash_m = re.search(r'^CDHash=([0-9a-f]{40})$', old_info, re.M)
+            id_m = re.search(r'^Identifier=(.+)$', old_info, re.M)
+            ps_m = re.search(r'^Page size=(\d+)$', old_info, re.M)
+            if not old_hash_m or not id_m or not ps_m:
+                raise RuntimeError(f'Missing codesign metadata for {key}:\n{old_info}')
+            if int(ps_m.group(1)) == pagesize:
+                continue
+            ent = subprocess.run(['codesign', '-d', '--xml', '--entitlements', '-', str(bin_path)],
+                                 capture_output=True, check=True).stdout
+            cmd = ['codesign', '--force', '--sign', '-', '--pagesize', str(pagesize), '--identifier', id_m.group(1)]
+            if ent.strip():
+                ent_path = tmp / (Path(key).name + '.entitlements.plist')
+                ent_path.write_bytes(ent)
+                cmd += ['--entitlements', str(ent_path)]
+            cmd.append(str(bin_path))
+            subprocess.run(cmd, check=True)
+            subprocess.run(['codesign', '--verify', '--strict', str(bin_path)], check=True)
+            new_info = subprocess.run(['codesign', '--display', '--verbose=4', str(bin_path)],
+                                      capture_output=True, text=True, check=True).stderr
+            if not re.search(rf'^Page size={pagesize}$', new_info, re.M):
+                raise RuntimeError(f'Expected Page size={pagesize} after resigning {key}')
+            new_hash = re.search(r'^CDHash=([0-9a-f]{40})$', new_info, re.M).group(1)
+            retired.add(bytes.fromhex(old_hash_m.group(1)))
+            added.add(bytes.fromhex(new_hash))
+            files[key] = (mode, bin_path.read_bytes())
+            print(f'resigned {pagesize}: {key} {old_hash_m.group(1)[:12]} -> {new_hash[:12]}', flush=True)
+    return retired, added
+
+
 def runtime_build():
     from prepare_phone_resources import unpack_addon
-    from marble_native_metal import NM_REPO, build_plugin, pack_addon, sign_4k
+    from marble_native_metal import NM_REPO, build_plugin, pack_addon, sign_binary
     runtime.mkdir(parents=True, exist_ok=True)
     files = unpack_addon(base/'runtime.gpuaddon')
     info = json.loads((base/'report.json').read_text())
+    resigned_retired, resigned_added = resign_addon_binaries(files, info, PAGE_SIZE)
     install_wallpapers(files, info)
     for key in list(files):
         if key.startswith('haptics-hal/'):
@@ -264,7 +330,7 @@ def runtime_build():
     from build_phone_ui import build_phone_ui_dylib
     sdk = subprocess.check_output(['xcrun','--sdk','iphoneos','--show-sdk-path'],text=True).strip()
     ui = build_phone_ui_dylib(runtime, nm_bundle, sdk)
-    ui_hash = sign_4k(ui, 'org.unixnu.marble.phone-ui')
+    ui_hash = sign_binary(ui, 'org.unixnu.marble.phone-ui', pagesize=PAGE_SIZE)
     subprocess.run(['xcrun', 'install_name_tool', '-change',
                     '/System/Library/Frameworks/Foundation.framework/Foundation',
                     '@loader_path/MarblePhoneUI.dylib', nm_bundle/'NativeAdrenoMetal'], check=True)
@@ -272,12 +338,12 @@ def runtime_build():
     subprocess.run(['xcrun','--sdk','iphoneos','clang','-target',IOS_TARGET,
                     '-dynamiclib','-Os','-Wall','-Werror','-install_name','@rpath/'+exe.name,
                     DEVICE/'package/runtime/MarblePowerThreads.c','-o',exe],check=True)
-    identity = sign_4k(exe,'org.unixnu.marble.power-threads')
+    identity = sign_binary(exe,'org.unixnu.marble.power-threads', pagesize=PAGE_SIZE)
     nm_rev = subprocess.check_output(['git', '-C', NM_REPO, 'rev-parse', '--short', 'HEAD'], text=True).strip()
     save(nm_bundle/'gpu-build.json', dict(build=SYSTEM['build'], driver='NativeAdrenoMetalV2',
                                           native_metal_commit=nm_rev, abi='submit-manifest',
                                           zero_vulkan=True, phone_ui_cdhash=ui_hash))
-    nm_cdhash = sign_4k(nm_bundle, 'org.blu-sharky.NativeAdrenoMetal')
+    nm_cdhash = sign_binary(nm_bundle, 'org.blu-sharky.NativeAdrenoMetal', pagesize=PAGE_SIZE)
     for path in sorted(nm_bundle.rglob('*')):
         if path.is_file():
             rel = path.relative_to(nm_bundle).as_posix()
@@ -290,12 +356,17 @@ def runtime_build():
     subprocess.run(['plutil','-convert','binary1',path],check=True)
     assert plistlib.loads(path.read_bytes()) == cache
     boot = runpy.run_path(str(SDK/'tree/scripts/build-boot-runtime.py'))
-    sig = boot['sign_launchd_cache'](path)
-    for item in (path,path.with_suffix('.plist.sig')):
+    sig_path = path.with_suffix('.plist.sig')
+    subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', str(PAGE_SIZE),
+                    '--digest-algorithm', 'sha256', '--identifier', 'org.unixnu.wifi.launchd-cache',
+                    '--detached', sig_path, path], check=True)
+    sig = dict(cdhash=boot['verified_cdhash'](path, sig_path),
+               detached_signature_sha256=digest(sig_path))
+    for item in (path, sig_path):
         files['xpc/'+item.name] = (0o644,item.read_bytes())
     retired = {bytes.fromhex(info['launchd_signature']['cdhash']),
                bytes.fromhex(info['phone_ui_cdhash']),
-               bytes.fromhex(info['cdhash'])}
+               bytes.fromhex(info['cdhash'])} | resigned_retired
     for section in (info,info['cellular']):
         section['launchd'].update(output_sha256=digest(path),removed_jobs=sorted(ANALYSIS_JOBS),
                                   original_entries_preserved=False)
@@ -303,8 +374,10 @@ def runtime_build():
     owner = runtime/'owner.trustcache'
     tc = base/'owner.trustcache'
     records = {r[0] for r in struct.iter_unpack('24s',tc.read_bytes()[24:])}
-    assert retired <= {row[:20] for row in records}
+    assert retired <= {row[:20] for row in records}, f'Retired CDHashes missing from trustcache: {len(retired - {row[:20] for row in records})}'
     records = {row for row in records if row[:20] not in retired}
+    for h in resigned_added:
+        records.add(h + bytes([2,0,0,0]))
     for h in (identity, ui_hash, nm_cdhash, sig['cdhash']):
         records.add(bytes.fromhex(h)+bytes([2,0,0,0]))
     body = b''.join(sorted(records))
@@ -312,7 +385,7 @@ def runtime_build():
     addon = runtime/'runtime.gpuaddon'
     pack_addon([(key,*v) for key,v in sorted(files.items())],addon)
     info.pop('ui_flags', None)
-    info.update(files=len(files),cdhash=nm_cdhash,native_metal_commit=nm_rev,
+    info.update(files=len(files),page_size=PAGE_SIZE,cdhash=nm_cdhash,native_metal_commit=nm_rev,
                 power_threads_cdhash=identity,phone_ui_cdhash=ui_hash,
                 addon_sha256=digest(addon),trust_cache_sha256=digest(owner))
     save(runtime/'report.json',info)

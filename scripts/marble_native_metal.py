@@ -18,7 +18,7 @@ WORK = DEVICE.parent
 ROOT_WS = WORK.parent
 NM_REPO = WORK / 'upstream/NativeMetal'
 UNIXNU_SOURCE = DEVICE / 'shared/source'
-from target import INPUTS, IOS_TARGET, DEPLOYMENT_TARGET
+from target import INPUTS, IOS_TARGET, DEPLOYMENT_TARGET, PAGE_SIZE
 MESA_SRC = INPUTS / 'mesa-source'
 MESA_BLD = INPUTS / 'mesa-build'
 LLVM_OBJCOPY = Path('/opt/homebrew/opt/llvm/bin/llvm-objcopy')
@@ -204,16 +204,24 @@ def pack_addon(entries, out_path: Path):
     out_path.write_bytes(b'NGPUADD2' + struct.pack('<IIQ', len(entries), 0, len(body) + 24) + body)
 
 
-def sign_4k(target: Path, identifier: str) -> str:
-    run(['codesign', '--force', '--sign', '-', '--pagesize', '4096', '--identifier', identifier, target])
+def sign_binary(target: Path, identifier: str, pagesize: int = PAGE_SIZE, entitlements: Path | None = None) -> str:
+    cmd = ['codesign', '--force', '--sign', '-', '--pagesize', str(pagesize), '--identifier', identifier]
+    if entitlements is not None:
+        cmd += ['--entitlements', entitlements]
+    cmd.append(target)
+    run(cmd)
     run(['codesign', '--verify', '--strict', target])
     detail = subprocess.run(
         ['codesign', '--display', '--verbose=4', str(target)],
         check=True, capture_output=True, text=True,
     ).stderr
-    if not re.search(r'^Page size=4096$', detail, re.M):
-        raise RuntimeError(f'Expected 4096 page size signature for {target}')
+    if not re.search(rf'^Page size={pagesize}$', detail, re.M):
+        raise RuntimeError(f'Expected {pagesize} page size signature for {target}')
     return re.search(r'^CDHash=([0-9a-f]{40})$', detail, re.M)[1]
+
+
+def sign_4k(target: Path, identifier: str) -> str:
+    return sign_binary(target, identifier, pagesize=4096)
 
 
 def build_plugin(out_dir):

@@ -13,6 +13,11 @@ BUILD = ROOT / 'build'
 OUTPUT = ROOT / 'development'
 SDK = INPUTS / 'sdk'
 PROFILE = DEVICE / 'profiles/os/kernel'
+BOARD = tomllib.loads((DEVICE / 'board.toml').read_text())
+PAGE_SIZE = int(os.environ.get('UNIXNU_PAGE_SIZE') or BOARD.get('arch', {}).get('page_size', 16384))
+if PAGE_SIZE != 16384:
+    raise ValueError(f'Only 16384-byte PAGE_SIZE is supported (got {PAGE_SIZE})')
+XNU_16K_DIR = BUILD / 'xnu-16k'
 STORAGE = DEVICE / 'profiles/storage.json'
 SYSTEM = json.loads((DEVICE / 'profiles/system.json').read_text())
 KERNEL = tomllib.loads((PROFILE / 'profile.toml').read_text())

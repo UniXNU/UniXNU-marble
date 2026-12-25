@@ -9,6 +9,7 @@ extern "C" void native_marble_clear_ubwc_surface(uint64_t iosPa) __attribute__((
 extern "C" bool native_marble_note_ubwc_companion(uint64_t iosPa, IOMemoryDescriptor *compDesc,
     uint32_t totalBytes, uint32_t pixelOffset, uint32_t pixelPitch, uint32_t flagPitch) __attribute__((weak_import));
 extern "C" void native_marble_clear_ubwc_by_companion(IOMemoryDescriptor *compDesc) __attribute__((weak_import));
+extern "C" void native_marble_clear_ubwc_by_anchor(uint64_t iosPa) __attribute__((weak_import));
 extern "C" uint64_t native_adreno_scanout_writer(const NativeAdrenoMemory &,uint64_t,uint64_t) __attribute__((weak_import));
 extern "C" bool native_legacy_is_direct_surface_pa(uint64_t pa) __attribute__((weak_import));
 #include "NativeAdrenoSubmitDiagnostic.h"
@@ -1015,6 +1016,13 @@ IOReturn NativeAdrenoUserClient::setMetadata(const NativeAdrenoAbiMetadata *requ
     }
     Entry *entry=find(request->handle);
     if(!entry || entry->unreleasable)return kIOReturnBadArgument;
+    if(request->bytes>=4u && memcmp(request->text,"UBW0",4)==0) {
+        if(!entry->imported || !entry->memory.spans() || !entry->memory.spanCount() ||
+           !entry->memory.spans()[0].physical)return kIOReturnBadArgument;
+        if(&native_marble_clear_ubwc_by_anchor)
+            native_marble_clear_ubwc_by_anchor(entry->memory.spans()[0].physical);
+        return kIOReturnSuccess;
+    }
     if(request->bytes==28 && memcmp(request->text,"UBWC",4)==0) {
         if(!entry->imported || !&native_marble_note_ubwc_companion)return kIOReturnUnsupported;
         const NativeAdrenoPhysicalSpan *iosSpans=entry->memory.spans();

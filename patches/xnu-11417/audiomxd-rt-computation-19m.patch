@@ -1,0 +1,22 @@
+--- a/osfmk/kern/thread_policy.c
++++ b/osfmk/kern/thread_policy.c
+@@ -405,6 +405,19 @@
+ 		info = (thread_time_constraint_with_priority_policy_t)policy_info;
+ 
+ 
++		/* AMCP clips computation at 50 ms in 24 MHz ticks, even when
++		 * its period and deadline use the local 19.2 MHz counter. */
++		if (info->computation > max_rt_quantum &&
++		    info->computation == 24000000u / 20 &&
++		    info->constraint >= info->computation &&
++		    info->period >= info->constraint && info->preemptible &&
++		    thread == current_thread()) {
++			void *process = get_bsdtask_info(current_task());
++			if (process && !strcmp(proc_name_address(process), "audiomxd")) {
++				info->computation = max_rt_quantum;
++			}
++		}
++
+ 		if (info->constraint < info->computation ||
+ 		    info->computation > max_rt_quantum ||
+ 		    info->computation < min_rt_quantum) {

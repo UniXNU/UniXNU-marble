@@ -104,7 +104,22 @@ static int refreshDisplayCache(proc_t process, user_addr_t scratch, int force)
 
 static int migrateNativeDisplay(proc_t process, user_addr_t scratch)
 {
-    const char *marker = "/private/var/db/marble-display-d83-1179x2556-v1";
+    unsigned identity = 0;
+    unsigned scale = 2;
+    PE_parse_boot_argn("marble-ui-identity", &identity, sizeof(identity));
+    PE_parse_boot_argn("marble-display-scale", &scale, sizeof(scale));
+    const char *marker = "/private/var/db/marble-display-d83-786x1704-v4";
+    static const char *const old_markers[] = {
+        "/private/var/db/marble-display-d83-1179x2556-v1",
+        "/private/var/db/marble-display-d83-1179x2556-v2",
+        "/private/var/db/marble-display-d83-786x1704-v1",
+        "/private/var/db/marble-display-d83-786x1704-v2",
+        "/private/var/db/marble-display-d83-786x1704-v3",
+        "/private/var/db/marble-display-d83-828x1792-v1",
+        "/private/var/db/marble-display-d83-828x1792-v2",
+        "/private/var/db/marble-display-n104-828x1792-v1",
+        "/private/var/db/marble-display-n104-828x1792-v2",
+    };
     int error = exists(marker);
     if (!error) return 0;
     if (error != ENOENT) return error;
@@ -116,6 +131,11 @@ static int migrateNativeDisplay(proc_t process, user_addr_t scratch)
     if (error == ENOENT) error = 0;
     if (!error) error = refreshDisplayCache(process, scratch, 1);
     if (error) return error;
+    // Clear previous identity/scale markers so switching identities re-migrates once.
+    for (unsigned i = 0; i < sizeof(old_markers) / sizeof(old_markers[0]); ++i) {
+        if (!strcmp(old_markers[i], marker)) continue;
+        if (!exists(old_markers[i])) (void)move(process, scratch, old_markers[i], "/private/var/db/marble-display-prev");
+    }
     error = copyout(marker, scratch, strlen(marker) + 1);
     if (error) return error;
     struct open_args request = {.path = scratch, .flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, .mode = 0600};
@@ -127,7 +147,7 @@ static int migrateNativeDisplay(proc_t process, user_addr_t scratch)
     error = fsync(process, &sync, &result);
     struct close_args close_request = {.fd = fd};
     int close_error = sys_close(process, &close_request, &result);
-    printf("MarbleDisplay: D37 display migration=%d/%d\n", error, close_error);
+    printf("MarbleDisplay: id=%u scale=%u migration=%d/%d\n", identity, scale, error, close_error);
     return error ? error : close_error;
 }
 

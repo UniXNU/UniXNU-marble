@@ -131,6 +131,7 @@ bool channelInterrupted;
 bool fadeInPending, fadeOutPending;
 int32_t lastLeft, lastRight;
 uint64_t warmStopDeadline;
+unsigned warmStopMs = 15000;
 uint32_t requestGeneration, playbackGeneration, healthRestartCount;
 // Pad sampling performs 8192 MMIO reads and 16 amplifier reads per probe.
 unsigned audioProbeEnabled;
@@ -350,7 +351,8 @@ bool startAmps(unsigned channels=2,bool keepMuted=false) {
         }
         if (!locked || !updateAmp(amp, 4, 2, 0)) { muteAmps(); return false; }
         uint16_t status = 0;
-        IOSleep(2);
+        // Let AW88263 boost/DC bias settle on silent TDM frames before unmuting.
+        IOSleep(12);
         if (readAmp(0x34 + amp, 1, status)) { muteAmps(); return false; }
         // Smart boost can remain in its quiet state for the priming silence.
         // Gate unmute on a locked, fault-free clock; observe boost/switching
@@ -479,6 +481,8 @@ void startOutput() {
         slotInFlight[slot] = true; ++inFlight; ++nextSlot;
         ++marble_audio_stats[50];
     }
+    // Wait briefly so zeroed TDM clocks/samples reach AW88263 before power-up.
+    IOSleep(16);
     if (!startAmps()) {
         if (!reinitI2cAndAmps() || !configureAmps() || !startAmps()) {
             fail(15, int(marble_audio_stats[46])); graphControl(AR_OP_GRAPH_STOP); releaseClock(); return;
@@ -533,7 +537,7 @@ void stopOutput() {
     IOLog("MarbleAudio: output stopped %u wanted=%d up=%d\n", marble_audio_stats[49], wanted, up);
 }
 void submitPeriods() {
-    constexpr unsigned kRampFrames = 480; // 5 ms at 96 kHz
+    constexpr unsigned kRampFrames = 960; // 10 ms at 96 kHz
     while (playing && inFlight < 4) {
         unsigned slot = nextSlot++ % kSlots;
         if (slotInFlight[slot]) break;
@@ -681,6 +685,8 @@ void fail(unsigned stage, int error) {
 }
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "marble-audio");
+    PE_parse_boot_argn("marble-audio-warm-ms", &warmStopMs, sizeof(warmStopMs));
+    if (warmStopMs > 60000u) warmStopMs = 60000u;
     marble_audio_stats[0] = 1;
     if (!gcc.open(0x100000, 0x100000) || !se.open(0x880000, 0x4000) || !tlmm.open(0xf100000, 0x100000)) {
         fail(1, -1); running = false; return;
@@ -857,9 +863,15 @@ void worker(void *, wait_result_t) {
                     stopOutput();
                     IOLockLock(lock);
                 } else if (!warmStopDeadline) {
-                    // Keep AW88263 amps warm for 2.5s between sounds to avoid power-cycle clicks.
-                    clock_interval_to_deadline(2500, kMillisecondScale, &warmStopDeadline);
-                    fadeOutPending = true;
+                    if (!warmStopMs) {
+                        IOLockUnlock(lock);
+                        stopOutput();
+                        IOLockLock(lock);
+                    } else {
+                        // Keep AW88263 amps and DSP graph warm across consecutive chimes.
+                        clock_interval_to_deadline(warmStopMs, kMillisecondScale, &warmStopDeadline);
+                        fadeOutPending = true;
+                    }
                 } else if (nowTick >= warmStopDeadline) {
                     IOLockUnlock(lock);
                     stopOutput();

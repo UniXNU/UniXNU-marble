@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and sign the Wi-Fi authentication service and launchd cache."""
 import argparse
-from target import SYSTEM, IOS_TARGET
+from target import SYSTEM, IOS_TARGET, PAGE_SIZE
 import hashlib
 import importlib.util
 import json
@@ -28,7 +28,7 @@ shutil.copy2(a.component / 'out/wpa-ios/bin/wpa_supplicant', binary)
 binary.chmod(0o755)
 entitlements = out / 'entitlements.plist'
 entitlements.write_bytes(plistlib.dumps({'com.apple.private.security.no-container': True}))
-subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', '4096', '--identifier',
+subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', str(PAGE_SIZE), '--identifier',
                 'org.unixnu.wifi.supplicant', '--entitlements', entitlements, binary], check=True)
 subprocess.run(['codesign', '--verify', '--strict', binary], check=True)
 detail = subprocess.run(['codesign', '--display', '--verbose=4', binary], check=True, capture_output=True, text=True).stderr

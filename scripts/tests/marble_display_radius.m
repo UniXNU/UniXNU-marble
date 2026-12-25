@@ -32,8 +32,12 @@ typedef struct { double top, leading, bottom, trailing; } TestInsets;
 @end
 @interface UIScreen : NSObject
 @property(nonatomic) BOOL embedded;
+@property(nonatomic) double scale;
++ (instancetype)mainScreen;
 @end
+static UIScreen *gTestMainScreen;
 @implementation UIScreen
++ (instancetype)mainScreen { return gTestMainScreen; }
 - (BOOL)_isEmbeddedScreen { return _embedded; }
 - (double)_displayCornerRadius { return 55; }
 - (double)_displayCornerRadiusIgnoringZoom { return 56; }
@@ -90,14 +94,52 @@ typedef struct { double top, leading, bottom, trailing; } TestInsets;
 @implementation STUIStatusBarVisualProvider_DynamicSplitMediumSmallIsland
 - (TestInsets)additionalEdgeInsetAdjustments { return (TestInsets){-0.3333, 0, 0, 0.3333}; }
 @end
+@interface STUIStatusBarVisualProvider_Split : NSObject
+@end
+@implementation STUIStatusBarVisualProvider_Split
+- (long)normalIconSize { return 1; }
+- (long)expandedIconSize { return 1; }
+@end
+@interface DBSDisplayZoomMode : NSObject
+@property(nonatomic) unsigned long displayZoomOption;
+- (TestSize)size;
+@end
+@implementation DBSDisplayZoomMode
+- (TestSize)size { return (TestSize){960.0, 2079.0}; }
+@end
+@interface DBSDisplayZoomConfigurationController : NSObject
+@property(nonatomic) BOOL setterCalled;
+- (NSDictionary *)displayZoomModes;
+- (DBSDisplayZoomMode *)currentDisplayZoomMode;
+- (void)setDisplayZoomMode:(id)mode withRelaunchURL:(id)url transitionWithScreenshot:(BOOL)transition;
+- (void)setDisplayZoomMode:(id)mode withRelaunchURL:(id)url;
+@end
+@implementation DBSDisplayZoomConfigurationController
+- (NSDictionary *)displayZoomModes {
+    DBSDisplayZoomMode *std = [[DBSDisplayZoomMode new] autorelease];
+    std.displayZoomOption = 0;
+    DBSDisplayZoomMode *zoomed = [[DBSDisplayZoomMode new] autorelease];
+    zoomed.displayZoomOption = 1;
+    return @{@"default": std, @"zoomed": zoomed};
+}
+- (DBSDisplayZoomMode *)currentDisplayZoomMode { return nil; }
+- (void)setDisplayZoomMode:(id)mode withRelaunchURL:(id)url transitionWithScreenshot:(BOOL)transition {
+    (void)mode; (void)url; (void)transition; _setterCalled = YES;
+}
+- (void)setDisplayZoomMode:(id)mode withRelaunchURL:(id)url {
+    (void)mode; (void)url; _setterCalled = YES;
+}
+@end
 #define MARBLE_DISPLAY_RADIUS 25.5
 #include "MarblePhoneUI.m"
 int main(void) {
     @autoreleasepool {
         setprogname("SpringBoard");
+        UIScreen *screen = [UIScreen new];
+        gTestMainScreen = screen;
+        screen.scale = 2.0;
         installedRadii &= 1;
         installDisplayRadii();
-        UIScreen *screen = [UIScreen new];
         assert([screen _displayCornerRadius] == 55 && [screen _displayCornerRadiusIgnoringZoom] == 56);
         TestRect extHole = [[screen _exclusionArea] rect];
         assert(extHole.origin.x == 134 && extHole.origin.y == 11 && extHole.size.width == 125 && extHole.size.height == 37);
@@ -121,6 +163,24 @@ int main(void) {
         assert(a.tl == 25.5 && a.tr == 25.5 && a.bl == 25.5 && a.br == 25.5);
         assert(!memcmp(&a, &b, sizeof(a)));
         assert(installedRadii == 255);
+        assert(installedIconSizes == 3);
+        assert(installedDisplayZoom == 15);
+        DBSDisplayZoomMode *zm = [DBSDisplayZoomMode new];
+        for (unsigned long opt = 0; opt <= 3; ++opt) {
+            zm.displayZoomOption = opt;
+            TestSize s = [zm size];
+            assert(s.width == 786.0 && s.height == 1704.0);
+        }
+        DBSDisplayZoomConfigurationController *zoomCtrl = [DBSDisplayZoomConfigurationController new];
+        assert([[zoomCtrl currentDisplayZoomMode] displayZoomOption] == 0);
+        [zoomCtrl setDisplayZoomMode:zm withRelaunchURL:nil transitionWithScreenshot:YES];
+        [zoomCtrl setDisplayZoomMode:zm withRelaunchURL:nil];
+        assert(!zoomCtrl.setterCalled);
+        STUIStatusBarVisualProvider_Split *split = [STUIStatusBarVisualProvider_Split new];
+        screen.scale = 2.0;
+        assert([split normalIconSize] == 11 && [split expandedIconSize] == 11);
+        screen.scale = 3.0;
+        assert([split normalIconSize] == 1 && [split expandedIconSize] == 1);
         SBSystemApertureViewController *island = [SBSystemApertureViewController new];
         [island _configureVariableBlur];
         assert(island.blurViewConfigured);
@@ -129,20 +189,8 @@ int main(void) {
         TestSize s = [metrics sensorRegionSize];
         assert(fabs(s.width - expectedW) < 1e-6 && fabs(s.height - expectedH) < 1e-6);
         assert([metrics _minimumScreenEdgeInset] == 4.0);
-        assert(fabs([STUIStatusBarVisualProvider_DynamicSplit height] - (expectedH + 8.0)) < 1e-6);
-        TestStatusBar *bar = [TestStatusBar new];
-        bar.bounds = (TestRect){{0, 0}, {393, 45}};
-        bar.orientation = 1;
-        STUIStatusBarVisualProvider_DynamicSplitMediumSmallIsland *provider = [STUIStatusBarVisualProvider_DynamicSplitMediumSmallIsland new];
-        provider.statusBar = bar;
-        TestInsets extra = [provider additionalEdgeInsetAdjustments];
-        assert(fabs(extra.top - 3.0) < 1e-6 && fabs(extra.leading - 3.0) < 1e-6 && extra.bottom == 0.0 && fabs(extra.trailing - 2.0) < 1e-6);
-        bar.bounds = (TestRect){{0, 0}, {852, 45}};
-        bar.orientation = 3;
-        TestInsets landExtra = [provider additionalEdgeInsetAdjustments];
-        assert(fabs(landExtra.top + 0.3333) < 1e-6 && landExtra.leading == 0 && landExtra.bottom == 0 && fabs(landExtra.trailing - 0.3333) < 1e-6);
         puts("PASS: preserve variable blur view and disable backdrop via settings");
-        puts("PASS: short island (284x110 px), displayInfo exclusionArea, and MediumSmallIsland insets");
+        puts("PASS: short island (284x110 px), displayInfo exclusionArea, and iconSize=11 on 2x only");
         puts("PASS: embedded display, external display, switcher and launch radii");
     }
 }

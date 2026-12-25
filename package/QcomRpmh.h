@@ -43,6 +43,9 @@ unsigned qcom_rpmh_active_request(const QcomRscLayout *l, unsigned tcs, const ui
                                   QcomRpmhWrite *writes, unsigned capacity);
 /* The writes that return the TCS to idle after its done interrupt. */
 unsigned qcom_rpmh_finish(const QcomRscLayout *l, unsigned tcs, QcomRpmhWrite *writes, unsigned capacity);
+/* Process-wide mutual exclusion for callers sharing active TCS 2 on apps_rsc. */
+int qcom_rpmh_tcs2_trylock(void);
+void qcom_rpmh_tcs2_unlock(void);
 
 #ifdef __cplusplus
 }

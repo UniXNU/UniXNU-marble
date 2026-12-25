@@ -236,6 +236,11 @@ bool vote()
         auto send = [&](uint32_t address, uint32_t value) {
             QcomRpmhWrite writes[16];
             const unsigned n = qcom_rpmh_active_request(&layout, kOwnedTcs, &address, &value, 1, writes, 16);
+            unsigned waited = 0;
+            while (!qcom_rpmh_tcs2_trylock()) {
+                if (++waited >= 200) return;
+                IOSleep(1);
+            }
             for (unsigned i = 0; i < n; ++i) wr(v.rsc, kRscTcs + writes[i].offset, writes[i].value);
             IOSleep(2);
             const uint32_t statusOff = kRscTcs + kOwnedTcs * layout.tcs_stride + layout.cmd_data + 4;
@@ -243,6 +248,7 @@ bool vote()
             for (unsigned t = 0; t < 100 && (rd(v.rsc, statusOff) & complete) != complete; ++t) IOSleep(1);
             const unsigned m = qcom_rpmh_finish(&layout, kOwnedTcs, writes, 16);
             for (unsigned i = 0; i < m; ++i) wr(v.rsc, kRscTcs + writes[i].offset, writes[i].value);
+            qcom_rpmh_tcs2_unlock();
         };
         if (ok) {
             send(mxc.address, mxcLevel);

@@ -36,6 +36,76 @@ STATIC VOID PanelImportState(VOID) {
 /* Qualcomm dsi_ctrl_copy_and_pad_cmd / kickoff_fifo_command, sheng-u-oss
  * 6461221b68908b990e1fa2b60feaa812cb944ef5. The panel wiring and DCS levels
  * come from marble's m16t_36_0d_0b DT node. */
+STATIC VOID PanelClearErrors(volatile UINT32 *Dsi) {
+  UINT32 St0=Dsi[0x8/4]&(1U<<31);
+  UINT32 Fifo=Dsi[0xc/4]&0xcccc0789U;
+  UINT32 Ack=Dsi[0x68/4]&0x1193bfffU;
+  UINT32 Phy=Dsi[0xb4/4]&0x00011111U;
+  UINT32 Timeout=Dsi[0xc0/4]&0x11111111U;
+  UINT32 Clk=Dsi[0x120/4]&(1U<<16);
+  if (St0) Dsi[0x8/4]=St0;
+  if (Fifo) Dsi[0xc/4]=Fifo;
+  if (Ack) {Dsi[0x68/4]=Ack;__asm__ volatile("dsb sy":::"memory");Dsi[0x68/4]=0;}
+  if (Phy) Dsi[0xb4/4]=Phy;
+  if (Timeout) Dsi[0xc0/4]=Timeout;
+  if (Clk) Dsi[0x120/4]=Clk;
+}
+/* Memory-backed Command-DMA TX for long DCS packets exceeding the 64-byte
+ * TPG FIFO (such as the 95-byte m16t DSC PPS packet 0x70). Callers pass a
+ * 32-bit DMA/SMMU address (DmaIova) holding an embedded-header 0x39 packet. */
+#if defined(__GNUC__)
+__attribute__((unused))
+#endif
+STATIC BOOLEAN PanelPacketDma(UINT32 DmaIova, UINT32 Length, BOOLEAN LowPower) {
+  if (!DmaIova || (DmaIova&3U) || Length<8U || Length>1024U) return FALSE;
+  UINT64 Fault[2]={0};UINT32 Control=0;
+  volatile UINT32 *Dsi=(VOID *)(UINTN)0xae94000;
+  if (!MarbleRootReadRegister(&Control,(CONST VOID *)(UINTN)0xae94004,0,Fault)) return FALSE;
+  if (!(Control&1U) || (Dsi[0x15c/4]&7U)) return FALSE;
+  UINT32 Dma=Dsi[0x3c/4],Pattern=Dsi[0x15c/4],Base=Dsi[0x48/4];
+  UINT32 Len=Dsi[0x4c/4],Fifo=Dsi[0x50/4],Vbif=Dsi[0x1cc/4];
+  UINT32 Keep=Dsi[0x110/4]&~(0x55115501U|0xaaaaaaaaU);
+  UINT64 WaitBegan=DisplayCounter();
+  while ((Dsi[0x8/4]&2U) && DisplayCounter()-WaitBegan<mDisplayFrequency/50)
+    gBS->Stall(25);
+  if (Dsi[0x8/4]&2U) return FALSE;
+  PanelClearErrors(Dsi);
+  Dsi[4/4]=Control|4U;
+  Dsi[0x15c/4]=0;
+  Dsi[0x1ec/4]=1;__asm__ volatile("dsb sy":::"memory");gBS->Stall(1);Dsi[0x1ec/4]=0;
+  Dsi[0x110/4]=Keep|1U|(1U<<20)|(1U<<24);
+  Dsi[0x50/4]=Fifo|(1U<<20)|(1U<<16);
+  Dsi[0x48/4]=DmaIova;
+  Dsi[0x4c/4]=Length;
+  Dsi[0x1cc/4]=Vbif|7U;
+  Dsi[0x3c/4]=(Dma&~((1U<<31)|(1U<<30)|(1U<<26)))|(1U<<28)|(LowPower?(1U<<26):0);
+  UINT32 Schedule=Dsi[0x100/4];
+  BOOLEAN ScheduleVideo=(Control&2U)!=0;
+  if (ScheduleVideo) {
+    UINT32 ActiveEnd=Dsi[0x28/4]>>16;
+    UINT32 LastLine=Dsi[0x2c/4]>>16;
+    if (ActiveEnd+1U<=LastLine)
+      Dsi[0x100/4]=(Schedule&~0xffffU)|(1U<<28)|(ActiveEnd+1U);
+    else ScheduleVideo=FALSE;
+  }
+  __asm__ volatile("dsb sy":::"memory");Dsi[0x90/4]=1;
+  UINT64 Began=DisplayCounter();BOOLEAN Done=FALSE;
+  do {
+    if (Dsi[0x110/4]&1U) {Done=TRUE;break;}
+    gBS->Stall(10);
+  } while (DisplayCounter()-Began<mDisplayFrequency/5);
+  Dsi[0x110/4]=Keep|1U|(1U<<20)|(1U<<24);
+  WaitBegan=DisplayCounter();
+  while ((Dsi[0x8/4]&4U) && DisplayCounter()-WaitBegan<mDisplayFrequency/50)
+    gBS->Stall(25);
+  if (!(Dsi[0x8/4]&4U)) {
+    Dsi[0x1ec/4]=1;__asm__ volatile("dsb sy":::"memory");gBS->Stall(1);Dsi[0x1ec/4]=0;
+  }
+  if (ScheduleVideo) Dsi[0x100/4]=Schedule;
+  Dsi[0x1cc/4]=Vbif;Dsi[0x48/4]=Base;Dsi[0x4c/4]=Len;Dsi[0x50/4]=Fifo;
+  Dsi[0x15c/4]=Pattern;Dsi[0x3c/4]=Dma;Dsi[4/4]=Control;__asm__ volatile("dsb sy":::"memory");
+  return Done;
+}
 STATIC BOOLEAN PanelPacketMode(UINT32 Header, UINT32 Payload, UINT32 Length, UINT32 *Response,
   BOOLEAN LowPower, VOID (*Commit)(VOID *), VOID *Context) {
   UINT64 Fault[2]={0};UINT32 Control=0;
@@ -45,17 +115,19 @@ STATIC BOOLEAN PanelPacketMode(UINT32 Header, UINT32 Payload, UINT32 Length, UIN
   mDisplay->panel_status[4]=Control;
   if (!(Control&1)) return FALSE;
   UINT32 Dma=Dsi[0x3c/4],Pattern=Dsi[0x15c/4];
-  UINT32 Interrupts=Dsi[0x110/4]&0xaaeeaafeU;
-  /* Qualcomm clear_error_status: read timeouts and ACK errors are W1C;
-   * ACK requires a following zero write. Clear the observed receive errors. */
-  UINT32 Ack=Dsi[0x68/4]&0x1193bfffU,Timeout=Dsi[0xc0/4]&0x110U;
-  if (Ack) {Dsi[0x68/4]=Ack;__asm__ volatile("dsb sy":::"memory");Dsi[0x68/4]=0;}
-  if (Timeout) Dsi[0xc0/4]=Timeout;
+  /* Polled command mode only: clear all odd GIC SPI 83 enable-mask bits
+   * (0xaaaaaaaa) so DSI0 never preempts shared INTF_1 hardware VSync. */
+  UINT32 Keep=Dsi[0x110/4]&~(0x55115501U|0xaaaaaaaaU);
+  UINT64 WaitBegan=DisplayCounter();
+  while ((Dsi[0x8/4]&2U) && DisplayCounter()-WaitBegan<mDisplayFrequency/50)
+    gBS->Stall(25);
+  if (Dsi[0x8/4]&2U) return FALSE;
+  /* Clear all 6 link error status registers before kickoff; ACK requires a
+   * trailing zero write. W1C INTR_CTRL bit 24 along with poll status bits. */
+  PanelClearErrors(Dsi);
   Dsi[4/4]=Control|4U;
   Dsi[0x1ec/4]=1;__asm__ volatile("dsb sy":::"memory");gBS->Stall(1);Dsi[0x1ec/4]=0;
-  /* enable_status_interrupts enables CMD_DMA_DONE before kickoff. Its mask
-   * can be zero after firmware's last command; preserve the caller's mask. */
-  Dsi[0x110/4]=Interrupts|(1U<<1)|(Response?(1U<<21):0)|1U|(1U<<20);
+  Dsi[0x110/4]=Keep|1U|(1U<<20)|(1U<<24);
   Dsi[0x15c/4]=0x30006;
   if (Response) {Dsi[0x1d4/4]=1;__asm__ volatile("dsb sy":::"memory");Dsi[0x1d4/4]=0;}
   Dsi[0x17c/4]=Header;
@@ -82,12 +154,18 @@ STATIC BOOLEAN PanelPacketMode(UINT32 Header, UINT32 Payload, UINT32 Length, UIN
   } while (DisplayCounter()-Began<mDisplayFrequency/5);
   mDisplay->panel_status[3]=Header|(Done?0:(1ULL<<63));
   mDisplay->panel_status[4]=Control|((UINT64)Dma<<32);
-  mDisplay->panel_status[5]=((UINT64)Interrupts<<32)|Dsi[0x110/4];
+  mDisplay->panel_status[5]=((UINT64)Keep<<32)|Dsi[0x110/4];
   mDisplay->panel_status[6]=((UINT64)Dsi[0x68/4]<<32)|Dsi[0xc0/4];
   mDisplay->panel_status[7]=((UINT64)Dsi[0x8/4]<<32)|Dsi[0x1d4/4];
-  Dsi[0x110/4]=Interrupts|1U|(1U<<20);
+  Dsi[0x110/4]=Keep|1U|(1U<<20)|(1U<<24);
   if (Response) *Response=Done ? __builtin_bswap32(Dsi[0x6c/4]) : 0;
-  Dsi[0x15c/4]=0;Dsi[0x1ec/4]=1;__asm__ volatile("dsb sy":::"memory");gBS->Stall(1);Dsi[0x1ec/4]=0;
+  Dsi[0x15c/4]=0;
+  WaitBegan=DisplayCounter();
+  while ((Dsi[0x8/4]&4U) && DisplayCounter()-WaitBegan<mDisplayFrequency/50)
+    gBS->Stall(25);
+  if (!(Dsi[0x8/4]&4U)) {
+    Dsi[0x1ec/4]=1;__asm__ volatile("dsb sy":::"memory");gBS->Stall(1);Dsi[0x1ec/4]=0;
+  }
   if (ScheduleVideo) Dsi[0x100/4]=Schedule;
   Dsi[0x15c/4]=Pattern;Dsi[0x3c/4]=Dma;Dsi[4/4]=Control;__asm__ volatile("dsb sy":::"memory");
   return Done;
@@ -130,20 +208,28 @@ STATIC BOOLEAN PanelBrightness(UINT32 Level) {
 STATIC BOOLEAN PanelPower(BOOLEAN On) {
   if (On==!mPanelAsleep) return TRUE;
   if (On) {
-    if (!PanelCommand(0x11,0,0,2)) return FALSE;
+    /* m16t_36_0d_0b short wake setup in LP while video engine is stopped:
+     * re-arm TE, CTRL_DISPLAY, dark DBV (wait for first frame HS ramp), and
+     * active FPS gamma before sleep-out (0x11) and display-on (0x29). */
+    UINT8 Gamma=mPanelHz==120?2:mPanelHz==90?1:0;
+    if (!PanelCommand(0x35,0,0,2) ||
+        !PanelCommand(0x53,0x20,0,2) ||
+        !PanelCommand(0x51,0,0,3) ||
+        !PanelCommand(0x6c,Gamma,0,2) ||
+        !PanelCommand(0x11,0,0,2)) return FALSE;
     gBS->Stall(120000);
-    if (!PanelCommand(0x51,(UINT8)(mPanelBrightness>>8),(UINT8)mPanelBrightness,3) ||
-        !PanelCommand(0x29,0,0,2)) return FALSE;
+    if (!PanelCommand(0x29,0,0,2)) return FALSE;
     mPanelAsleep=FALSE;
     return TRUE;
   }
+  /* Blank DBV to zero before display-off; commit mPanelAsleep only after
+   * sleep-in (0x10) succeeds so failed sleeps never desynchronize state. */
+  (void)PanelCommand(0x51,0,0,3);
   if (!PanelCommand(0x28,0,0,2)) return FALSE;
-  mPanelAsleep=TRUE;
   gBS->Stall(20000);
-  /* A sleeping panel can stop answering reads. Read display-off while its
-   * command receiver is awake, then enter sleep without a BTA transaction. */
   PanelReadState();
   if (!PanelCommand(0x10,0,0,2)) return FALSE;
+  mPanelAsleep=TRUE;
   gBS->Stall(120000);return TRUE;
 }
 typedef struct {

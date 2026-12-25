@@ -357,6 +357,11 @@ int voteOneRpmh(uint32_t address, uint32_t value) {
     QcomRpmhWrite writes[16];
     const unsigned n = qcom_rpmh_active_request(&gLayout, kTcs, &address, &value, 1, writes, 16);
     if (!n) return -22;
+    unsigned waited = 0;
+    while (!qcom_rpmh_tcs2_trylock()) {
+        if (++waited >= 200) return -60;
+        IOSleep(1);
+    }
     for (unsigned i = 0; i < n; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
     const uint64_t statusOff = kRscTcs + (uint64_t)kTcs * gLayout.tcs_stride + gLayout.cmd_msgid + 0xc;
     bool done = false;
@@ -366,6 +371,7 @@ int voteOneRpmh(uint32_t address, uint32_t value) {
     }
     const unsigned m = qcom_rpmh_finish(&gLayout, kTcs, writes, 16);
     for (unsigned i = 0; i < m; ++i) wr(gRsc, kRscTcs + writes[i].offset, writes[i].value);
+    qcom_rpmh_tcs2_unlock();
     return done ? 0 : -60;
 }
 

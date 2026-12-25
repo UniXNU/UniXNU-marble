@@ -51,4 +51,5 @@ extern "C" __attribute__((weak)) bool native_marble_note_ubwc_surface(uint64_t,u
 extern "C" __attribute__((weak)) bool native_marble_note_ubwc_companion(uint64_t,IOMemoryDescriptor *,uint32_t,uint32_t,uint32_t,uint32_t) {return false;}
 extern "C" __attribute__((weak)) void native_marble_clear_ubwc_surface(uint64_t) {}
 extern "C" __attribute__((weak)) void native_marble_clear_ubwc_by_companion(IOMemoryDescriptor *) {}
+extern "C" __attribute__((weak)) void native_marble_clear_ubwc_by_anchor(uint64_t) {}
 extern "C" __attribute__((weak)) uint64_t native_adreno_scanout_writer(const NativeAdrenoMemory &,uint64_t,uint64_t) {return 0;}

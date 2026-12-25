@@ -410,6 +410,11 @@ bool powerRails() {
         QcomRpmhWrite writes[16];
         const unsigned count=qcom_rpmh_active_request(&layout,tcs,&address,&value,1,writes,16);
         if (!count) return false;
+        unsigned waited=0;
+        while (!qcom_rpmh_tcs2_trylock()) {
+            if (++waited>=200) return false;
+            IOSleep(1);
+        }
         for(unsigned i=0;i<count;++i)rsc.va[(0xd00+writes[i].offset)/4]=writes[i].value;
         barrier();
         IOSleep(2);
@@ -422,7 +427,9 @@ bool powerRails() {
         native_usb_stats[25]=*response;
         const unsigned finish=qcom_rpmh_finish(&layout,tcs,writes,16);
         for(unsigned i=0;i<finish;++i)rsc.va[(0xd00+writes[i].offset)/4]=writes[i].value;
-        barrier();return completed;
+        barrier();
+        qcom_rpmh_tcs2_unlock();
+        return completed;
     };
     // marble_live.dts: PHY L5B/L10C; NXP repeater S10B/L2B.
     // NXP eusb2-repeater requires 3.075..3.3 V on vdd3.

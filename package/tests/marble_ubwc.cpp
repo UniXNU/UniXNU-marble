@@ -28,7 +28,7 @@ int main() {
     assert(program(2) && writes==9 && barriers==3);
     assert(program(1) && writes==9 && barriers==3);
     assert(read(0x144)==0x103e && read(0x150)==2 && read(0x154)==1);
-    const unsigned sizes[][2]={{1080,2400},{1179,2556},{1125,2436},{960,2079}};
+    const unsigned sizes[][2]={{1080,2400},{1179,2556},{786,1704},{1125,2436},{828,1792},{750,1624}};
     for (auto &size:sizes) {
         const unsigned w=size[0],h=size[1];
         NmA740Ubwc4Layout l{};

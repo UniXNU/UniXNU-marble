@@ -419,7 +419,8 @@ struct GpuDcvs {
     uint64_t lastTicks, lastUs, lastWork, wakeUntil, runNs;
     uint64_t busy[3], span[3], work[3], kept[16];
     unsigned pos, keep, activeMask, hold;
-    bool submitted;
+    uint32_t busyPm;
+    bool submitted, demandActive;
     ShengGpuDcvsState state;
     Registers tm, srot;
     int32_t gpuMc = SHENG_GPU_THERMAL_NONE;
@@ -450,43 +451,62 @@ struct GpuDcvs {
         };
         const uint64_t waitAge=age(&marbleGpuDisplayWaitAbs);
         const bool touch=age(&marbleLastTouch)<150000000ull;
-        if (submit && (!lastWork || now-lastWork>=80000)) wakeUntil=now+50000;
-        if (submit || pending) lastWork=now;
         const bool active=submit || pending;
-        const bool boost=active && (touch || now<wakeUntil || waitAge<=250000000ull || pending>=2);
-        if (!panel && !active) {lastUs=0;return 1;}
+        const uint64_t prevLastWork=lastWork;
+        if (submit || pending) lastWork=now;
+        if (!panel && !active) {lastUs=0;busyPm=0;demandActive=false;return 1;}
         if (!lastUs || now<=lastUs || now-lastUs>1000000ull) {
-            lastUs=now;lastTicks=ticks();runNs=0;activeMask=0;
+            lastUs=now;lastTicks=ticks();runNs=0;activeMask=0;busyPm=0;
             for(unsigned i=0;i<3;++i)busy[i]=span[i]=work[i]=0;
             for(unsigned i=0;i<16;++i)kept[i]=0;
             sampleTemperature();
+            demandActive = active && (touch || pending>=2);
+            if (submit && demandActive && (!prevLastWork || now-prevLastWork>=80000)) wakeUntil=now+50000;
             ShengGpuDcvsInput initial{};
-            initial.cur = active ? unsigned(SHENG_GPU_TOP) : cur;
+            initial.cur = demandActive ? unsigned(SHENG_GPU_TOP) : cur;
             initial.sum_ns = 1;
             initial.gpu_mc = gpuMc;
-            const auto cfg = sheng_gpu_dcvs_make_config(1,1,80,true,95,5);
+            initial.touch_active = touch;
+            const auto cfg = sheng_gpu_dcvs_make_config(1,1,80,demandActive,95,5);
             return sheng_gpu_dcvs_decide(&cfg,&initial,&state).want;
         }
-        if (now-lastUs<16000) return limited(boost?unsigned(SHENG_GPU_TOP):cur);
+        if (now-lastUs<16000) {
+            const bool boost=active && (touch || pending>=2 || (demandActive && (now<wakeUntil || waitAge<=250000000ull)));
+            return limited(boost?unsigned(SHENG_GPU_TOP):cur);
+        }
         sampleTemperature();
         const uint64_t t=ticks(),ns=(now-lastUs)*1000ull;
         uint64_t busyNs=t>=lastTicks && t-lastTicks<=19200000ull?(t-lastTicks)*625/12:ns;
         if (busyNs>ns) busyNs=ns;
         lastTicks=t;lastUs=now;
+        // Guard against rolling-span dilution on >= 50 ms idle-floor windows (fuxi acf4c3e).
+        const unsigned prevPos=(pos+2)%3;
+        if (ns>=50000000ull || (span[prevPos]>=50000000ull && ns<50000000ull)) {
+            for(unsigned i=0;i<3;++i)busy[i]=span[i]=work[i]=0;
+            activeMask=0;
+        }
+        // Gate display_wake / wake_active on real GPU demand (fuxi f7cf5e6):
+        // ignore 0-3% busy idle compositor/poster flips while keeping instant boost on touch/load.
+        const bool demandForWake=touch || pending>=2 || busyNs>=4000000ull || busyNs*1000ull>=ns*80u;
+        if (submit && demandForWake && (!prevLastWork || now-prevLastWork>=80000)) wakeUntil=now+50000;
         const bool busyNow=busyNs*100>=ns || pending || submitted;
         const bool busyActive=busyNs*100>=ns*3 || pending || submitted;
         submitted=false;
         busy[pos]=busyNs;span[pos]=ns;work[pos]=busyNs*sheng_gpu_mhz[cur];pos=(pos+1)%3;
         activeMask=((activeMask<<1)|unsigned(busyNow))&7u;
         const uint64_t sumNs=span[0]+span[1]+span[2],sumBusy=busy[0]+busy[1]+busy[2];
+        busyPm=sumNs?uint32_t(sumBusy*1000ull/sumNs):0u;
+        const bool sustDemand=demandForWake || busyPm>=80u;
+        demandActive=active && sustDemand;
+        const bool boost=demandActive && (touch || pending>=2 || now<wakeUntil || waitAge<=250000000ull);
         const uint64_t need=(work[0]+work[1]+work[2])*2/sumNs;
         kept[keep]=need;keep=(keep+1)%16;
         uint64_t peak=0;for(auto v:kept)if(v>peak)peak=v;
         runNs=busyNs*100>=ns*95?runNs+ns:0;
-        const auto base=sheng_gpu_dcvs_make_config(1,1,80,true,95,5);
+        const auto base=sheng_gpu_dcvs_make_config(1,1,80,sustDemand,95,5);
         auto cfg=sheng_gpu_dcvs_effective_config(&base,SHENG_GPU_PM_AUTO,false,0);
         const ShengGpuDcvsInput in={cur,hold,activeMask,busyNow,busyActive,sumBusy,sumNs,
-            need,peak,runNs,(now-lastWork)*1000ull,waitAge,touch,now<wakeUntil,gpuMc};
+            need,peak,runNs,(now-lastWork)*1000ull,waitAge,touch,demandForWake && now<wakeUntil,gpuMc};
         const auto decision=sheng_gpu_dcvs_decide(&cfg,&in,&state);
         const unsigned want=limited(boost?unsigned(SHENG_GPU_TOP):decision.want);
         if(want!=cur){hold=want>cur;state.down=0;}
@@ -502,6 +522,7 @@ uint64_t runtimeMicros() {
 }
 }
 extern "C" volatile uint64_t marble_gpu_boost_active = 0;
+extern "C" volatile uint32_t marble_gpu_busy_pm = 0;
 extern "C" volatile uint64_t marble_gpu_last_submit_us = 0;
 // Invoked under NativeAdrenoPublish's submission lock on a thread. The
 // periodic completion pass supplies the live outstanding-job count; a submit
@@ -545,7 +566,9 @@ extern "C" IOReturn native_marble_gpu_power_activity(bool mayIdle,uint64_t pendi
     const unsigned want=activeIdleEnabled ?
         dcvs.decide(nowUs,idlePolicy.currentLevel(),!mayIdle,panelOn,pending) :
         (idle?1u:7u);
-    __atomic_store_n(&marble_gpu_boost_active,want==7?1ULL:0ULL,__ATOMIC_RELEASE);
+    const uint32_t gpuBusyPm = (!activeIdleEnabled) ? (idle ? 0u : 250u) : (idle ? 0u : dcvs.busyPm);
+    __atomic_store_n(&marble_gpu_busy_pm,gpuBusyPm,__ATOMIC_RELEASE);
+    __atomic_store_n(&marble_gpu_boost_active,(want==7 && (!activeIdleEnabled || dcvs.demandActive))?1ULL:0ULL,__ATOMIC_RELEASE);
     const int status=idlePolicy.setTarget(want,bw[want],applyVote);
     marble_gpu_idle_power[1]=idlePolicy.lowConfirmed();
     marble_gpu_idle_power[13]=idlePolicy.needsRestore();

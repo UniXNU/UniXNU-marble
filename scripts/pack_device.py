@@ -2,6 +2,7 @@
 """Assemble the marble RootStage boot partition image."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -13,7 +14,7 @@ import zlib
 
 from adt import read_adt, write_adt
 from build_pac_uefi import pack_boot_image
-from target import (BUILD, DEVICE, IMAGE, INPUTS, KERNEL, STORAGE, SYSTEM,
+from target import (BOARD, BUILD, DEVICE, IMAGE, INPUTS, KERNEL, STORAGE, SYSTEM,
                     WORKSPACE, digest, save, storage)
 from marble_display_geometry import display_geometry, display_layout
 
@@ -227,7 +228,10 @@ def pack(kernel, runtime_dir, destination):
         raise ValueError('Target Apple device tree requires its native product-id')
     product['product-id'] = apple_product['product-id']
     identity_profile = profile['ui_identity']
-    identity_tree = ui_identity_adt(identity_profile, out)
+    if identity_profile['product'] == profile['ipsw']['product']:
+        identity_tree = apple
+    else:
+        identity_tree = ui_identity_adt(identity_profile, out)
     identity_product = next(node[0] for node in identity_tree[1] if node[0]['name'] == b'product\0')
     identity_keys = ('product-name', 'product-description', 'artwork-device-idiom',
                      'artwork-device-subtype', 'artwork-scale-factor', 'artwork-display-gamut',
@@ -262,12 +266,30 @@ def pack(kernel, runtime_dir, destination):
             raise ValueError('Target Apple device tree requires ' + key)
         chosen[0][key] = apple_chosen[key]
     geometry, layout = display_geometry(), display_layout()
-    chosen[0]['display-scale'] = struct.pack('<I', geometry['scale'])
-    chosen[0]['dot-pitch'] = struct.pack('<I', layout['reference_pixels_per_inch'])
-    chosen[0]['marble-display-size'] = struct.pack('<II', *layout['compositor_size'])
+    display_mode = os.environ.get('MARBLE_DISPLAY_MODE')
+    if display_mode not in ('standard', 'zoomed'):
+        display_mode = 'standard'
+        for arg in board.get('payload', {}).get('kernel_args', ()):
+            if arg.startswith('marble-display-mode=') and arg.split('=', 1)[1] in ('standard', 'zoomed'):
+                display_mode = arg.split('=', 1)[1]
+            elif arg == 'marble-display-scale=2':
+                display_mode = 'zoomed'
+    if display_mode == 'zoomed':
+        compositor_size = [layout['zoomed_width_pixels'], layout['zoomed_height_pixels']]
+        display_scale = layout.get('zoomed_scale', geometry['scale'])
+        dot_pitch = layout.get('zoomed_pixels_per_inch', layout['reference_pixels_per_inch'])
+        corner_radius = layout.get('zoomed_corner_radius_points', layout['corner_radius_points'])
+    else:
+        compositor_size = layout['compositor_size']
+        display_scale = layout.get('standard_scale', geometry['scale'])
+        dot_pitch = layout.get('standard_pixels_per_inch', layout['reference_pixels_per_inch'])
+        corner_radius = layout['corner_radius_points']
+    chosen[0]['display-scale'] = struct.pack('<I', display_scale)
+    chosen[0]['dot-pitch'] = struct.pack('<I', dot_pitch)
+    chosen[0]['marble-display-size'] = struct.pack('<II', *compositor_size)
     chosen[0].pop('display-physical-size-mm', None)
-    product['artwork-scale-factor'] = struct.pack('<I', geometry['scale'])
-    product['display-corner-radius'] = struct.pack('<II', round(layout['corner_radius_points'] * 10000), 10000)
+    product['artwork-scale-factor'] = struct.pack('<I', display_scale)
+    product['display-corner-radius'] = struct.pack('<II', round(corner_radius * 10000), 10000)
     haptics = ({'name': b'haptics\0', 'supports-3rd-party-haptics': struct.pack('<I', 1),
                 'closed-loop': struct.pack('<I', 1)}, [])
     product_node = next(node for node in tree[1] if node[0]['name'] == b'product\0')

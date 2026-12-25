@@ -43,7 +43,7 @@ static UINT64 mUsbSession,mUsbErrors,mUsbRetryAt,mUsbFrequency=10;
 static UINT64 mUsbBusyTicks,mUsbPolls,mUsbTimeouts,counter;
 static UINT64 mUsbConnects,mUsbDisconnects;
 static BOOLEAN mServiceStarted,mNativeTransport,mUsbReattachPending,mKernelRunning;
-static UINT64 mUsbDetachedAt;
+static UINT64 mUsbDetachedAt,mUsbDetachedWait;
 static ROOT_STAGE_TABLE *mStage;
 static UINTN mDisk,mLastOffset,mLastBytes;
 static EFI_STATUS mReturnUsbStatus;
@@ -118,9 +118,14 @@ int main(void) {
  counter=119;assert(!RetryDetachedUsb());
  counter=120;assert(RetryDetachedUsb() && mUsbRecovery);
  assert(!RetryDetachedUsb());
- fresh();mConnected=FALSE;counter=200;
+ fresh();mNativeTransport=FALSE;mServiceStarted=TRUE;mConnected=TRUE;counter=300;
+ UsbState(1);
+ assert(mUsbReattachPending && mUsbDetachedAt==300 && mUsbDetachedWait==20);
+ counter=319;assert(!RetryDetachedUsb());
+ counter=320;assert(RetryDetachedUsb() && mUsbRecovery && !mUsbReattachPending);
+ fresh();mNativeTransport=TRUE;mConnected=FALSE;counter=200;
  assert(MarbleRootUsbResume(&returned)==EFI_SUCCESS && mUsbReattachPending);
- UsbState(0);counter=220;assert(!RetryDetachedUsb() && mConnected);
+ UsbState(0);counter=220;assert(!RetryDetachedUsb() && mConnected && mUsbDetachedWait==0);
  return 0;
 }
 '''

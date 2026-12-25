@@ -15,8 +15,8 @@ PREBOOT_KEY = KERNEL['baseband']['preboot_key'].encode().ljust(47, b'\0') + b'\1
 
 
 def add_service(files, output, cache):
-    from target import DEVICE as REPO, SDK, IOS_TARGET
-    from marble_native_metal import sign_4k
+    from target import DEVICE as REPO, SDK, IOS_TARGET, PAGE_SIZE
+    from marble_native_metal import sign_binary
     import runpy
 
     source = REPO / 'package/MarbleCellularAgent.mm'
@@ -31,7 +31,7 @@ def add_service(files, output, cache):
             '-Wall', '-Wextra', '-Werror', '-target', IOS_TARGET, '-Os',
             '-framework', 'Foundation', '-framework', 'SystemConfiguration',
             '-framework', 'CoreTelephony', source, '-o', exe], check=True)
-        identity = sign_4k(exe, LABEL)
+        identity = sign_binary(exe, LABEL, pagesize=PAGE_SIZE)
         job = dict(Label=LABEL, ProgramArguments=['/usr/libexec/' + PROGRAM, '--network-only'],
                    UserName='root', GroupName='wheel', RunAtLoad=True, KeepAlive=True,
                    ProcessType='Background', ThrottleInterval=15, Umask=0o77)
@@ -42,7 +42,12 @@ def add_service(files, output, cache):
         change = boot['merge_launchd_cache'](cache, jobs, merged)
         if not change['original_entries_preserved'] or len(change['added_jobs']) != 1:
             raise ValueError('Expected exactly one additional launchd service')
-        signature = boot['sign_launchd_cache'](merged)
+        signature_path = merged.with_suffix('.plist.sig')
+        subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', str(PAGE_SIZE),
+                        '--digest-algorithm', 'sha256', '--identifier', 'org.unixnu.wifi.launchd-cache',
+                        '--detached', signature_path, merged], check=True)
+        signature = dict(cdhash=boot['verified_cdhash'](merged, signature_path),
+                         detached_signature_sha256=hashlib.sha256(signature_path.read_bytes()).hexdigest())
         files[program] = (0o755, exe.read_bytes())
         for path in (merged, merged.with_suffix('.plist.sig')):
             files['xpc/' + path.name] = (0o644, path.read_bytes())

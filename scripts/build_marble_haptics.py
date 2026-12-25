@@ -5,7 +5,7 @@ import re
 import subprocess
 import tempfile
 
-from target import DEVICE, DEPLOYMENT_TARGET, IOS_TARGET
+from target import DEVICE, DEPLOYMENT_TARGET, IOS_TARGET, PAGE_SIZE
 
 
 def build_driver(hal, ios, mac):
@@ -32,7 +32,7 @@ def build_driver(hal, ios, mac):
         'CFPlugInFactories': {factory: 'MarbleHaptics_Create'},
         'CFPlugInTypes': {'443ABAB8-E7B3-491A-B985-BEB9187030DB': [factory]}}
     (bundle / 'Info.plist').write_bytes(plistlib.dumps(info))
-    subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', '4096', '--identifier',
+    subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', str(PAGE_SIZE), '--identifier',
         'org.unixnu.marble.haptics', bundle], check=True)
     subprocess.run(['codesign', '--verify', '--strict', bundle], check=True)
     detail = subprocess.run(['codesign', '--display', '--verbose=4', bundle], capture_output=True, text=True, check=True).stderr

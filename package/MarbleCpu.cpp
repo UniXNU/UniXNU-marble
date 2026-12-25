@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// SM7475 EPSS layout from marble DT and MiCode qcom-cpufreq-hw.c.
+// SM7475 EPSS CPU/L3 DVFS, TSENS v2 thermal ceilings, and RPMh BCM DDR/LLCC
+// voting aligned with UniXNU-fuxi (CpuFreqProbe + ThermalPolicy) and marble_live.dts.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <arm/machine_routines.h>
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
 #include <pexpert/pexpert.h>
+#include <string.h>
 #include "MarbleCpuIdlePolicy.h"
+#include "MarbleGpuThermal.h"
+#include "MarbleSchedPolicy.h"
+#include "QcomRpmh.h"
 
 extern "C" {
 extern volatile uint32_t armcpu_smp_running, armcpu_smp_requested;
@@ -16,9 +21,56 @@ extern volatile uint32_t armcpu_core_timer[8], armcpu_core_sgi[8];
 extern volatile uint64_t armcpu_ipi_sent, armcpu_ipi_interrupts;
 extern volatile uint32_t armcpu_gic_boot[8];
 extern unsigned int vm_page_free_count;
+uint64_t sheng_cpu_idle_mach(int cpu);
+extern volatile uint32_t sheng_sched_low_power __attribute__((weak_import));
 }
+
 static unsigned domainFrequency[3], domainState[3];
-extern "C" { volatile uint32_t marble_cpu_l3[4]; }
+extern "C" {
+volatile uint32_t marble_cpu_l3[4];
+volatile uint32_t marble_cpu_screen_budget[8];
+volatile uint64_t marble_cpu_idle_power[24], marble_cpu_l3_power[8];
+extern volatile uint64_t marble_gpu_boost_active;
+extern volatile uint32_t marble_gpu_busy_pm;
+// Live telemetry for RootStage2 inspection:
+// [0..2] domain real kRegDomainState kHz, [3..5] domain voted kHz,
+// [6..8] domain busy %, [9..11] min observed kRegDomainState kHz at busy >= 85%,
+// [12] L3 vote state, [13] memBcm tier, [14] memBcm sends, [15] memBcm fails.
+volatile uint32_t marble_cpu_dvfs_diag[16];
+// [0] ready, [1] cur tier, [2] want tier, [3] sends, [4] fails, [5] lock skips,
+// [6..8] SH0/MC0/ACV last vote, [9] governor ticks, [10..12] SH0/MC0/ACV addr,
+// [13] maxTier, [14] clamps, [15] hiStreak.
+volatile uint32_t marble_cpu_mem_diag[16];
+// Live SM7475 TSENS temperatures in millidegrees C: [d0, d1, d2, gpu, ddr].
+volatile int32_t marble_thermal_now[5] = {
+    MARBLE_THERM_NONE, MARBLE_THERM_NONE, MARBLE_THERM_NONE,
+    MARBLE_THERM_NONE, MARBLE_THERM_NONE
+};
+// [0..2] cpu d0/d1/d2 mC, [3] gpu mC, [4] ddr mC, [5] mem_thermal_active,
+// [6..8] cap_khz[0..2], [9..11] lmh_clip_cnt[0..2],
+// [12] e_floor_khz, [13] bright_quiet, [14] l3_quiet, [15] tsens_ticks.
+volatile uint32_t marble_cpu_thermal_diag[16];
+}
+
+static const unsigned kDomainCpuCount[3] = {4, 3, 1};
+struct DomainLevels {
+    unsigned count;
+    uint8_t index[40];
+    uint32_t khz[40];
+};
+static DomainLevels domLevels[3];
+static DomainLevels l3Levels;
+static uint32_t domainDcvsCtrl[3];
+static unsigned domainLutKHz[3][40];
+static unsigned domainLutCount[3];
+static unsigned curLevelIdx[3];
+static unsigned curBusyPct[3];
+static unsigned l3CurIdx;
+static bool governorRunning = false;
+static bool memBcmEnabled = true;
+static bool brightSaveEnabled = true;
+static uint32_t baseEFloorKHz = MARBLE_DEFAULT_E_FLOOR_KHZ;
+
 static MarbleCpuIdlePolicy idlePolicy;
 static IOMemoryMap *frequencyMap, *voteMemoryMap;
 static volatile uint32_t *frequencyRegisters, *voteRegisters;
@@ -32,38 +84,107 @@ static uint64_t l3SampleTicks, l3LastSample, l3PreviousIdle[8];
 static uint64_t dvfsSampleTicks, dvfsLastSample, dvfsPreviousIdle[8];
 static MarbleL3IdlePolicy l3Policy;
 static MarbleCpuDvfsPolicy dvfsPolicy;
-extern "C" {
-volatile uint32_t marble_cpu_screen_budget[8];
-volatile uint64_t marble_cpu_idle_power[24], marble_cpu_l3_power[8];
-extern volatile uint64_t marble_gpu_boost_active;
-}
+
+// SM7475 TSENS v2 windows (marble_live.dts: tsens0@c263000/c222000, tsens1@c265000/c223000).
+struct MarbleTsens {
+    IOMemoryMap *tmMap[2];
+    IOMemoryMap *srotMap[2];
+    volatile uint32_t *tm[2];
+    volatile uint32_t *srot[2];
+    uint32_t ctrl[2];
+    bool ready;
+};
+static MarbleTsens gTsens;
+
+struct MarbleBcmInfo {
+    uint32_t address;
+    uint32_t unit;
+    uint16_t width;
+    uint16_t buswidth;
+    uint8_t vcd;
+    bool fixed;
+    bool found;
+};
+
+struct MarbleMemBcm {
+    IOMemoryMap *rscMap;
+    volatile uint32_t *rsc;
+    QcomRscLayout layout;
+    MarbleBcmInfo bcm[3]; // SH0, MC0, ACV
+    bool ready;
+    unsigned tier;
+};
+
+static MarbleMemBcm gMemBcm;
+static constexpr uint64_t kAppsRscBase = 0x17a20000ULL, kAppsRscSize = 0x10000ULL;
+static constexpr uint32_t kAppsRscTcsOff = 0xd00u;
+static constexpr unsigned kAppsRscTcs2 = 2u;
+static constexpr uint64_t kCmdDbBase = 0x80860000ULL, kCmdDbSize = 0x20000ULL;
+
 extern "C" void native_marble_system_sleep_configure(void);
+
+static void writeDomainPerf(volatile uint32_t *base, unsigned domain, unsigned state)
+{
+    auto *performance = &base[(domain + 1) * 0x400 + 0x320 / 4];
+    *performance = state;
+    if (domainDcvsCtrl[domain] & 1u) {
+        for (unsigned c = 1; c < kDomainCpuCount[domain]; ++c)
+            performance[c] = state;
+    }
+}
+
+static unsigned readDomainStateKHz(unsigned domain)
+{
+    if (!frequencyRegisters || !(configuredDomains & (1u << domain))) return 0;
+    return (frequencyRegisters[(domain + 1) * 0x400 + 0x20 / 4] & 0xffu) * 19200u;
+}
+
+static unsigned votedKHzForState(unsigned domain, unsigned state)
+{
+    if (domain < 3 && state < domainLutCount[domain]) return domainLutKHz[domain][state];
+    return 0;
+}
 
 static unsigned activeStateForDomain(unsigned domain)
 {
     if (!displayOn) return screenOffState[domain];
     if (!dvfsEnabled) return peakState[domain];
+    const DomainLevels &l = domLevels[domain];
+    if (l.count > 0 && curLevelIdx[domain] < l.count)
+        return l.index[curLevelIdx[domain]];
     const uint8_t tier = dvfsPolicy.tier(domain);
     return tier == 0 ? lowState[domain] : tier == 1 ? midState[domain] : peakState[domain];
+}
+
+static void voteDomainState(unsigned domain, unsigned state)
+{
+    if (!(configuredDomains & (1u << domain))) return;
+    uint64_t before, after;
+    __asm__ volatile("mrs %0,cntpct_el0" : "=r"(before));
+    voteRegisters[0x804 / 4 + domain] = state;
+    writeDomainPerf(frequencyRegisters, domain, state);
+    __asm__ volatile("dsb sy" ::: "memory");
+    const uint32_t readback = frequencyRegisters[(domain + 1) * 0x400 + 0x320 / 4];
+    __atomic_store_n(&domainState[domain], readback, __ATOMIC_RELAXED);
+    marble_cpu_idle_power[17 + domain] = readback;
+    marble_cpu_dvfs_diag[3 + domain] = votedKHzForState(domain, readback);
+    __asm__ volatile("mrs %0,cntpct_el0" : "=r"(after));
+    if (after - before > marble_cpu_idle_power[20 + domain])
+        marble_cpu_idle_power[20 + domain] = after - before;
 }
 
 static void voteForDomain(unsigned domain)
 {
     if (!(configuredDomains & (1u << domain))) return;
     unsigned state = minimumState[domain];
-    if (idlePolicy.active(domain)) state = activeStateForDomain(domain);
-    uint64_t before, after;
-    __asm__ volatile("mrs %0,cntpct_el0" : "=r"(before));
-    voteRegisters[0x804 / 4 + domain] = state;
-    auto *performance = &frequencyRegisters[(domain + 1) * 0x400 + 0x320 / 4];
-    *performance = state;
-    __asm__ volatile("dsb sy" ::: "memory");
-    const uint32_t readback = *performance;
-    __atomic_store_n(&domainState[domain], readback, __ATOMIC_RELAXED);
-    marble_cpu_idle_power[17 + domain] = readback;
-    __asm__ volatile("mrs %0,cntpct_el0" : "=r"(after));
-    if (after - before > marble_cpu_idle_power[20 + domain])
-        marble_cpu_idle_power[20 + domain] = after - before;
+    if (idlePolicy.active(domain)) {
+        state = activeStateForDomain(domain);
+    } else if (displayOn && dvfsEnabled && curBusyPct[domain] >= 35u) {
+        // Hold current voted state across brief WFI pauses only while busy >= 35%,
+        // so quiet desktop WFI drops cleanly to minimumState.
+        state = activeStateForDomain(domain);
+    }
+    voteDomainState(domain, state);
 }
 
 static uint64_t counterTicks()
@@ -73,7 +194,6 @@ static uint64_t counterTicks()
     return ticks;
 }
 
-// The caller holds voteLock with local interrupts masked.
 static void setL3State(unsigned state, bool isLow)
 {
     if (!l3Available || l3CurrentState == state) return;
@@ -91,13 +211,13 @@ static void setL3(bool low)
     setL3State(low ? l3Minimum : l3Maximum, low);
 }
 
-// Sample per-domain utilization every ~16 ms while the display is on and scale
-// active EPSS states across low/mid/peak without extra timers.
+// Fallback idle-hook DVFS path used only if governor thread failed to start.
 static void updateActiveDvfs(uint64_t now)
 {
     if (!displayOn || !dvfsEnabled) return;
     if (idlePolicy.allIdle()) {
-        if (l3Available) setL3State(l3Minimum, true);
+        if (l3Available && !dvfsPolicy.anyElevated() && !__atomic_load_n(&marble_cpu_mem_diag[1], __ATOMIC_RELAXED))
+            setL3State(l3Minimum, true);
         return;
     }
     if (__atomic_load_n(&marble_gpu_boost_active, __ATOMIC_ACQUIRE) != 0) {
@@ -105,6 +225,7 @@ static void updateActiveDvfs(uint64_t now)
         if (wasDown) {
             dvfsPolicy.reset(2);
             for (unsigned d = 0; d < 3; ++d) {
+                if (domLevels[d].count) curLevelIdx[d] = domLevels[d].count - 1;
                 if (idlePolicy.active(d)) voteForDomain(d);
             }
         }
@@ -140,8 +261,7 @@ static void updateActiveDvfs(uint64_t now)
         }
         if (l3Available) {
             (void)dvfsPolicy.updateActiveL3(overallBusiest);
-            const unsigned targetL3 = dvfsPolicy.l3Mid() ? l3MidState : l3Maximum;
-            setL3State(targetL3, dvfsPolicy.l3Mid());
+            setL3State(dvfsPolicy.l3Mid() ? l3MidState : l3Maximum, dvfsPolicy.l3Mid());
         }
     } else if (l3Available && l3CurrentState == l3Minimum) {
         setL3State(l3Maximum, false);
@@ -149,8 +269,6 @@ static void updateActiveDvfs(uint64_t now)
     dvfsLastSample = now;
 }
 
-// Existing CPU idle transitions carry the workload signal. The last idle
-// CPU can release the vote immediately without scheduling a timer.
 static void updateIdleL3(uint64_t now)
 {
     if (displayOn || !l3Available) return;
@@ -195,8 +313,12 @@ extern "C" void native_marble_cpu_idle(unsigned physical, bool entering)
     }
     marble_cpu_idle_power[2 + domain] = idlePolicy.active(domain);
     if (entering == wasActive) {
-        if (displayOn) updateActiveDvfs(now);
-        else updateIdleL3(now);
+        if (displayOn) {
+            if (!__atomic_load_n(&governorRunning, __ATOMIC_RELAXED))
+                updateActiveDvfs(now);
+        } else {
+            updateIdleL3(now);
+        }
     }
     __atomic_store_n(&voteLock, 0u, __ATOMIC_RELEASE);
     ml_set_interrupts_enabled(interrupts);
@@ -211,18 +333,24 @@ extern "C" void native_marble_cpu_display_power(bool on)
     const bool changed = displayOn != on;
     if (changed) {
         displayOn = on;
+        if (&sheng_sched_low_power)
+            __atomic_store_n(&sheng_sched_low_power, on ? 0u : 1u, __ATOMIC_RELEASE);
         marble_cpu_screen_budget[0] = on;
         l3LastSample = 0;
         dvfsLastSample = 0;
         if (on) {
             dvfsPolicy.reset(2);
+            for (unsigned d = 0; d < 3; ++d) {
+                if (domLevels[d].count) curLevelIdx[d] = domLevels[d].count - 1;
+            }
+            if (l3Levels.count) l3CurIdx = l3Levels.count - 1;
             setL3(l3Policy.update(true, 0));
         } else {
             updateIdleL3(counterTicks());
         }
         for (unsigned domain = 0; domain < 3; ++domain) {
             voteForDomain(domain);
-            marble_cpu_screen_budget[4 + domain] = marble_cpu_idle_power[17 + domain];
+            marble_cpu_screen_budget[4 + domain] = uint32_t(marble_cpu_idle_power[17 + domain]);
         }
         ++marble_cpu_screen_budget[7];
     }
@@ -236,14 +364,482 @@ extern "C" void native_marble_cpu_l3_sleep(bool asleep)
     const bool interrupts = ml_set_interrupts_enabled(false);
     while (__atomic_exchange_n(&voteLock, 1u, __ATOMIC_ACQUIRE))
         __asm__ volatile("yield");
-    // Background wake keeps the retention vote. The workload sampler can
-    // raise it for CPU work, and display wake restores it immediately.
     if (asleep) {
         setL3(true);
         l3LastSample = 0;
     } else if (displayOn) setL3(l3Policy.update(true, 0));
     __atomic_store_n(&voteLock, 0u, __ATOMIC_RELEASE);
     ml_set_interrupts_enabled(interrupts);
+}
+
+static bool initTsens()
+{
+    static const uint64_t kTmBase[2] = {0x0c263000ULL, 0x0c265000ULL};
+    static const uint64_t kSrotBase[2] = {0x0c222000ULL, 0x0c223000ULL};
+    for (unsigned c = 0; c < 2; ++c) {
+        auto *tmMem = IODeviceMemory::withRange(kTmBase[c], 0x1000);
+        auto *srMem = IODeviceMemory::withRange(kSrotBase[c], 0x1000);
+        gTsens.tmMap[c] = tmMem ? tmMem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        gTsens.srotMap[c] = srMem ? srMem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        OSSafeReleaseNULL(tmMem);
+        OSSafeReleaseNULL(srMem);
+        if (!gTsens.tmMap[c] || !gTsens.srotMap[c]) return false;
+        gTsens.tm[c] = reinterpret_cast<volatile uint32_t *>(gTsens.tmMap[c]->getVirtualAddress());
+        gTsens.srot[c] = reinterpret_cast<volatile uint32_t *>(gTsens.srotMap[c]->getVirtualAddress());
+        gTsens.ctrl[c] = gTsens.srot[c][0x4 / 4];
+    }
+    gTsens.ready = true;
+    IOLog("MarbleCPU: TSENS ready ctrl0=%x ctrl1=%x\n", gTsens.ctrl[0], gTsens.ctrl[1]);
+    return true;
+}
+
+static int32_t readTsensSensor(unsigned ctrlIdx, unsigned sensor)
+{
+    if (!gTsens.ready || ctrlIdx >= 2 || sensor >= 16) return MARBLE_THERM_NONE;
+    if (!MarbleGpuThermal::thermal_sensor_enabled(gTsens.ctrl[ctrlIdx], sensor)) return MARBLE_THERM_NONE;
+    uint32_t status[3];
+    unsigned n = 0;
+    do {
+        status[n++] = gTsens.tm[ctrlIdx][(0xa0 + 4 * sensor) / 4];
+    } while (n < 3 && !(status[n - 1] & MarbleGpuThermal::THERMAL_STATUS_VALID));
+    int32_t mc = MARBLE_THERM_NONE;
+    return MarbleGpuThermal::thermal_pick(status, n, &mc) ? mc : MARBLE_THERM_NONE;
+}
+
+static void sampleTsens()
+{
+    if (!gTsens.ready) return;
+    // Exact SM7475 channel mapping from marble_live.dts:
+    //   d0 (Silver A510): tsens1 ch 1..4
+    //   d1 (Gold A710):   tsens0 ch 5..10
+    //   d2 (Prime X2):    tsens0 ch 11..13
+    //   gpu:              tsens0 ch 14..15
+    //   ddr:              tsens1 ch 9
+    auto maxRange = [](unsigned ctrlIdx, unsigned first, unsigned last) -> int32_t {
+        int32_t best = MARBLE_THERM_NONE;
+        for (unsigned s = first; s <= last; ++s) {
+            const int32_t v = readTsensSensor(ctrlIdx, s);
+            if (v != MARBLE_THERM_NONE && (best == MARBLE_THERM_NONE || v > best)) best = v;
+        }
+        return best;
+    };
+    const int32_t d0 = maxRange(1, 1, 4);
+    const int32_t d1 = maxRange(0, 5, 10);
+    const int32_t d2 = maxRange(0, 11, 13);
+    const int32_t gpu = maxRange(0, 14, 15);
+    const int32_t ddr = readTsensSensor(1, 9);
+    __atomic_store_n(&marble_thermal_now[0], d0, __ATOMIC_RELAXED);
+    __atomic_store_n(&marble_thermal_now[1], d1, __ATOMIC_RELAXED);
+    __atomic_store_n(&marble_thermal_now[2], d2, __ATOMIC_RELAXED);
+    __atomic_store_n(&marble_thermal_now[3], gpu, __ATOMIC_RELAXED);
+    __atomic_store_n(&marble_thermal_now[4], ddr, __ATOMIC_RELAXED);
+    marble_cpu_thermal_diag[0] = uint32_t(d0);
+    marble_cpu_thermal_diag[1] = uint32_t(d1);
+    marble_cpu_thermal_diag[2] = uint32_t(d2);
+    marble_cpu_thermal_diag[3] = uint32_t(gpu);
+    marble_cpu_thermal_diag[4] = uint32_t(ddr);
+    ++marble_cpu_thermal_diag[15];
+}
+
+static uint16_t bufLe16(const uint8_t *p) { return uint16_t(uint32_t(p[0]) | (uint32_t(p[1]) << 8)); }
+static uint32_t bufLe32(const uint8_t *p) { return uint32_t(bufLe16(p)) | (uint32_t(bufLe16(p + 2)) << 16); }
+
+static bool findCmdDbBcm(const uint8_t *db, size_t bytes, const char *name,
+                         uint16_t buswidth, bool fixed, MarbleBcmInfo &out)
+{
+    out = {};
+    if (!db || bytes < 144 || bufLe32(db + 4) != QCOM_CMD_DB_MAGIC) return false;
+    uint8_t id[8] = {};
+    for (unsigned i = 0; i < 8 && name[i]; ++i) id[i] = uint8_t(name[i]);
+    for (unsigned s = 0; s < 8; ++s) {
+        const size_t slave = 8u + 16u * s;
+        if (!bufLe16(db + slave)) break;
+        const size_t heads = 144u + bufLe16(db + slave + 2);
+        const size_t data = 144u + bufLe16(db + slave + 4);
+        const size_t count = bufLe16(db + slave + 6);
+        if (heads > bytes || count * 24u > bytes - heads) return false;
+        for (size_t e = 0; e < count; ++e) {
+            const size_t entry = heads + 24u * e;
+            if (memcmp(db + entry, id, 8) != 0) continue;
+            const uint32_t addr = bufLe32(db + entry + 16);
+            const size_t auxLen = bufLe16(db + entry + 20);
+            const size_t auxAt = data + bufLe16(db + entry + 22);
+            if (!addr || auxLen < 8 || auxAt > bytes || auxLen > bytes - auxAt) return false;
+            out.address = addr;
+            out.unit = bufLe32(db + auxAt);
+            out.width = bufLe16(db + auxAt + 4);
+            out.vcd = db[auxAt + 6];
+            out.buswidth = buswidth;
+            out.fixed = fixed;
+            out.found = fixed || (out.unit != 0 && out.width != 0 && out.buswidth != 0);
+            return out.found;
+        }
+    }
+    return false;
+}
+
+static bool initMemBcm()
+{
+    if (!memBcmEnabled || gMemBcm.ready) return gMemBcm.ready;
+    auto *dbMem = IODeviceMemory::withRange(kCmdDbBase, kCmdDbSize);
+    auto *dbMap = dbMem ? dbMem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    OSSafeReleaseNULL(dbMem);
+    if (!dbMap) {
+        IOLog("MarbleCPU: cmd-db mapping failed\n");
+        return false;
+    }
+    uint8_t *copy = static_cast<uint8_t *>(IOMallocData(kCmdDbSize));
+    if (!copy) {
+        dbMap->release();
+        return false;
+    }
+    auto *dbWords = reinterpret_cast<volatile uint32_t *>(dbMap->getVirtualAddress());
+    for (size_t i = 0; i < kCmdDbSize; i += 4) {
+        const uint32_t w = dbWords[i / 4];
+        memcpy(copy + i, &w, 4);
+    }
+    dbMap->release();
+    const bool okSh0 = findCmdDbBcm(copy, kCmdDbSize, "SH0", 16, false, gMemBcm.bcm[0]);
+    const bool okMc0 = findCmdDbBcm(copy, kCmdDbSize, "MC0", 4, false, gMemBcm.bcm[1]);
+    const bool okAcv = findCmdDbBcm(copy, kCmdDbSize, "ACV", 0, true, gMemBcm.bcm[2]);
+    IOFreeData(copy, kCmdDbSize);
+    IOLog("MarbleCPU: memBcm SH0=%u(%x u=%u w=%u v=%u) MC0=%u(%x u=%u w=%u v=%u) ACV=%u(%x v=%u)\n",
+        okSh0, gMemBcm.bcm[0].address, gMemBcm.bcm[0].unit, gMemBcm.bcm[0].width, gMemBcm.bcm[0].vcd,
+        okMc0, gMemBcm.bcm[1].address, gMemBcm.bcm[1].unit, gMemBcm.bcm[1].width, gMemBcm.bcm[1].vcd,
+        okAcv, gMemBcm.bcm[2].address, gMemBcm.bcm[2].vcd);
+    if (!okSh0 && !okMc0) return false;
+    auto *rscMem = IODeviceMemory::withRange(kAppsRscBase, kAppsRscSize);
+    gMemBcm.rscMap = rscMem ? rscMem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+    OSSafeReleaseNULL(rscMem);
+    if (!gMemBcm.rscMap) {
+        IOLog("MarbleCPU: apps_rsc mapping failed\n");
+        return false;
+    }
+    gMemBcm.rsc = reinterpret_cast<volatile uint32_t *>(gMemBcm.rscMap->getVirtualAddress());
+    gMemBcm.layout = qcom_rsc_layout(gMemBcm.rsc[0]);
+    for (unsigned i = 0; i < 3; ++i) marble_cpu_mem_diag[10 + i] = gMemBcm.bcm[i].address;
+    marble_cpu_mem_diag[0] = 1;
+    gMemBcm.ready = true;
+    return true;
+}
+
+static bool sendMemBcmTier(unsigned tier)
+{
+    if (!gMemBcm.ready || !gMemBcm.rsc || tier > 2) return false;
+    static const uint64_t kSh0KBps[3] = {0ull, MARBLE_SH0_MID_KBPS, MARBLE_SH0_MAX_KBPS};
+    static const uint64_t kMc0KBps[3] = {0ull, MARBLE_DDR_MID_KBPS, MARBLE_DDR_MAX_KBPS};
+    uint32_t addrs[3] = {}, vals[3] = {}, votes[3] = {};
+    uint8_t vcds[3] = {};
+    bool fixed[3] = {};
+    unsigned count = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        const MarbleBcmInfo &bus = gMemBcm.bcm[i];
+        if (!bus.found) continue;
+        const uint64_t kbps = (i == 0u) ? kSh0KBps[tier] : kMc0KBps[tier];
+        const uint32_t peak = bus.fixed
+            ? (tier >= 2u ? 8u : 0u)
+            : marble_mem_bcm_compute_vote(kbps, bus.unit);
+        addrs[count] = bus.address;
+        vcds[count] = bus.vcd;
+        votes[count] = peak;
+        fixed[count] = bus.fixed;
+        marble_cpu_mem_diag[6 + i] = peak;
+        ++count;
+    }
+    if (!count) return false;
+    for (unsigned j = 0; j < count; ++j) {
+        const bool commit = (j + 1u == count) || (vcds[j] != vcds[j + 1u]);
+        const uint32_t voteY = votes[j];
+        const uint32_t voteX = fixed[j] ? 0u : voteY;
+        vals[j] = (commit ? (1u << 30) : 0u) | (voteY ? ((1u << 29) | (voteX << 14) | voteY) : 0u);
+    }
+    QcomRpmhWrite writes[24];
+    const unsigned n = qcom_rpmh_active_request(&gMemBcm.layout, kAppsRscTcs2, addrs, vals, count, writes, 24);
+    if (!n) return false;
+    if (!qcom_rpmh_tcs2_trylock()) {
+        ++marble_cpu_mem_diag[5];
+        return false;
+    }
+    const uint32_t tcsBase = kAppsRscTcsOff + gMemBcm.layout.tcs_stride * kAppsRscTcs2;
+    if (!(gMemBcm.rsc[(tcsBase + gMemBcm.layout.status) / 4] & 1u)) {
+        qcom_rpmh_tcs2_unlock();
+        ++marble_cpu_mem_diag[5];
+        return false;
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        gMemBcm.rsc[(kAppsRscTcsOff + writes[i].offset) / 4] = writes[i].value;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    const uint32_t complete = (1u << 8) | (1u << 16);
+    const uint32_t cmdStatusOff = gMemBcm.layout.cmd_data + 4u;
+    auto isDone = [&]() -> bool {
+        if (!(gMemBcm.rsc[(tcsBase + gMemBcm.layout.status) / 4] & 1u)) return false;
+        for (unsigned c = 0; c < count; ++c) {
+            const uint32_t off = tcsBase + gMemBcm.layout.cmd_stride * c + cmdStatusOff;
+            if ((gMemBcm.rsc[off / 4] & complete) != complete) return false;
+        }
+        return true;
+    };
+    bool done = isDone();
+    for (unsigned spin = 0; !done && spin < 50; ++spin) {
+        IODelay(10);
+        done = isDone();
+    }
+    for (unsigned tries = 0; !done && tries < 20; ++tries) {
+        IOSleep(1);
+        done = isDone();
+    }
+    QcomRpmhWrite finish[8];
+    const unsigned m = qcom_rpmh_finish(&gMemBcm.layout, kAppsRscTcs2, finish, 8);
+    for (unsigned i = 0; i < m; ++i) {
+        gMemBcm.rsc[(kAppsRscTcsOff + finish[i].offset) / 4] = finish[i].value;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    qcom_rpmh_tcs2_unlock();
+    if (done) {
+        gMemBcm.tier = tier;
+        __atomic_store_n(&marble_cpu_mem_diag[1], tier, __ATOMIC_RELAXED);
+        marble_cpu_dvfs_diag[13] = tier;
+        ++marble_cpu_mem_diag[3];
+        marble_cpu_dvfs_diag[14] = marble_cpu_mem_diag[3];
+        return true;
+    }
+    ++marble_cpu_mem_diag[4];
+    marble_cpu_dvfs_diag[15] = marble_cpu_mem_diag[4];
+    return false;
+}
+
+static void governorThread(void *, wait_result_t)
+{
+    const ml_topology_info_t *topology = ml_get_topology_info();
+    const unsigned numCpus = topology->num_cpus <= 8 ? topology->num_cpus : 8;
+    unsigned cpuDomain[8] = {};
+    uint64_t lastIdle[8] = {};
+    for (unsigned cpu = 0; cpu < numCpus; ++cpu) {
+        const unsigned physical = (topology->cpus[cpu].phys_id >> 8) & 0xffu;
+        cpuDomain[cpu] = MarbleCpuIdlePolicy::domain(physical);
+        lastIdle[cpu] = sheng_cpu_idle_mach(int(cpu));
+    }
+    uint64_t lastTick = mach_absolute_time();
+    uint64_t bootNs = 0;
+    absolutetime_to_nanoseconds(lastTick, &bootNs);
+    uint64_t downNs[3] = {}, quietNs[3] = {}, l3DownNs = 0, memDownNs = 0, tsensAccumNs = 250000000ull;
+    marble_quiet_state brightSt = {}, l3QuietSt = {};
+    marble_mem_state memSt = {};
+    bool memInitAttempted = false;
+    bool tsensInitAttempted = false;
+    bool active = true;
+    bool lastDisplayOn = true;
+
+    for (;;) {
+        const unsigned sleepMs = !lastDisplayOn ? (gMemBcm.tier ? 32u : 64u) : (active ? 8u : 16u);
+        IOSleep(sleepMs);
+        const uint64_t now = mach_absolute_time();
+        const uint64_t dt = now - lastTick;
+        lastTick = now;
+        if (!dt) continue;
+        uint64_t ns = 0;
+        absolutetime_to_nanoseconds(dt, &ns);
+
+        unsigned domainBusiestPm[3] = {};
+        unsigned overallBusiestPm = 0;
+        unsigned sumBusyPm = 0;
+        for (unsigned cpu = 0; cpu < numCpus; ++cpu) {
+            const uint64_t idle = sheng_cpu_idle_mach(int(cpu));
+            const uint64_t prev = lastIdle[cpu];
+            lastIdle[cpu] = idle;
+            if (!prev && idle) continue;
+            const uint64_t di = idle >= prev ? (idle - prev) : 0;
+            const unsigned bpm = di >= dt ? 0u : unsigned((dt - di) * 1000ull / dt);
+            const unsigned dom = cpuDomain[cpu];
+            if (bpm > domainBusiestPm[dom]) domainBusiestPm[dom] = bpm;
+            if (bpm > overallBusiestPm) overallBusiestPm = bpm;
+            sumBusyPm += bpm;
+        }
+        ++marble_cpu_mem_diag[9];
+
+        // Sample TSENS v2 every 250 ms (display on) / 1000 ms (display off).
+        tsensAccumNs += ns;
+        const uint64_t tsensPeriodNs = lastDisplayOn ? 250000000ull : 1000000000ull;
+        if (!tsensInitAttempted) {
+            tsensInitAttempted = true;
+            (void)initTsens();
+        }
+        if (gTsens.ready && tsensAccumNs >= tsensPeriodNs) {
+            tsensAccumNs = 0;
+            sampleTsens();
+            marble_thermal_mem_update(&memSt.mem_thermal_active,
+                __atomic_load_n(&marble_thermal_now[4], __ATOMIC_RELAXED));
+            marble_cpu_thermal_diag[5] = uint32_t(memSt.mem_thermal_active);
+        }
+
+        const int32_t d0Mc = __atomic_load_n(&marble_thermal_now[0], __ATOMIC_RELAXED);
+        const int32_t d1Mc = __atomic_load_n(&marble_thermal_now[1], __ATOMIC_RELAXED);
+        const int32_t d2Mc = __atomic_load_n(&marble_thermal_now[2], __ATOMIC_RELAXED);
+        const int32_t gpuMc = __atomic_load_n(&marble_thermal_now[3], __ATOMIC_RELAXED);
+        const int32_t domMc[3] = {d0Mc, d1Mc, d2Mc};
+        int32_t pHotMc = MARBLE_THERM_NONE;
+        if (d1Mc != MARBLE_THERM_NONE) pHotMc = d1Mc;
+        if (d2Mc != MARBLE_THERM_NONE && (pHotMc == MARBLE_THERM_NONE || d2Mc > pHotMc)) pHotMc = d2Mc;
+
+        const bool heavyBurst = (domainBusiestPm[2] >= 350u || domainBusiestPm[1] >= 400u || sumBusyPm >= 1800u);
+        const unsigned gpuBusyPm = __atomic_load_n(&marble_gpu_busy_pm, __ATOMIC_RELAXED);
+        const bool activeGpuLoad = (gpuBusyPm >= 80u) || (heavyBurst && gpuBusyPm >= 50u);
+
+        bool onNow = true;
+        bool needActive = false;
+        const bool interrupts = ml_set_interrupts_enabled(false);
+        while (__atomic_exchange_n(&voteLock, 1u, __ATOMIC_ACQUIRE))
+            __asm__ volatile("yield");
+        onNow = displayOn;
+        if (&sheng_sched_low_power)
+            __atomic_store_n(&sheng_sched_low_power, onNow ? 0u : 1u, __ATOMIC_RELEASE);
+
+        const int brightQuiet = (brightSaveEnabled && onNow)
+            ? marble_bright_quiet_step(&brightSt, ns, 1, heavyBurst ? 1 : 0,
+                                       gpuBusyPm, overallBusiestPm, sumBusyPm)
+            : 0;
+        const uint32_t effEFloor = marble_effective_e_floor_khz(
+            baseEFloorKHz, onNow ? 1 : 0, brightQuiet);
+        marble_cpu_thermal_diag[12] = effEFloor;
+        marble_cpu_thermal_diag[13] = uint32_t(brightQuiet);
+
+        for (unsigned d = 0; d < 3; ++d) {
+            curBusyPct[d] = domainBusiestPm[d] / 10u;
+            const unsigned skhz = readDomainStateKHz(d);
+            marble_cpu_dvfs_diag[d] = skhz;
+            marble_cpu_dvfs_diag[6 + d] = curBusyPct[d];
+            if (curBusyPct[d] >= 85u && skhz > 0u) {
+                const uint32_t prevMin = marble_cpu_dvfs_diag[9 + d];
+                if (!prevMin || skhz < prevMin) marble_cpu_dvfs_diag[9 + d] = skhz;
+            }
+            const DomainLevels &l = domLevels[d];
+            if (!l.count || !(configuredDomains & (1u << d))) continue;
+            const uint32_t nonTurboMax = l.khz[l.count - 1u];
+            const uint32_t capKHz = marble_thermal_domain_cap_khz(
+                d, nonTurboMax, effEFloor, domMc[d], pHotMc,
+                memSt.mem_thermal_active, onNow ? 1 : 0);
+            marble_cpu_thermal_diag[6 + d] = capKHz;
+            if (onNow && curBusyPct[d] >= 75u && skhz > 0u) {
+                const uint32_t curVoteKHz = l.khz[curLevelIdx[d]];
+                if (curVoteKHz > 0u && uint64_t(skhz) * 100ull < uint64_t(curVoteKHz) * 92ull)
+                    ++marble_cpu_thermal_diag[9 + d];
+            }
+            if (!dvfsEnabled && onNow) {
+                const unsigned maxIdx = marble_effective_max_index(l.khz, l.count, d, capKHz, effEFloor);
+                if (curLevelIdx[d] != maxIdx) {
+                    curLevelIdx[d] = maxIdx;
+                    voteForDomain(d);
+                }
+                needActive = true;
+                continue;
+            }
+            const unsigned effMax = marble_effective_max_index(l.khz, l.count, d, capKHz, effEFloor);
+            const uint32_t curKHz = l.khz[curLevelIdx[d]];
+            unsigned want = effMax;
+            if (domainBusiestPm[d] < 700u) {
+                const uint64_t need = uint64_t(curKHz) * domainBusiestPm[d] * 150ull / 100000ull;
+                want = 0u;
+                while (want < effMax && l.khz[want] < need) ++want;
+            }
+            if (d > 0u) {
+                quietNs[d] = domainBusiestPm[d] < 100u ? quietNs[d] + ns : 0ull;
+                if (marble_use_p_quiet_floor(onNow ? 1 : 0, heavyBurst ? 1 : 0,
+                        activeGpuLoad ? 1 : 0, domainBusiestPm[d], quietNs[d])) {
+                    while (want < effMax && l.khz[want] * 2u < l.khz[effMax]) ++want;
+                }
+            } else if (effEFloor > 0u && nonTurboMax >= 1500000u) {
+                while (want < effMax && l.khz[want] < effEFloor) ++want;
+            }
+            if (want > effMax) want = effMax;
+            const bool urgentDrop = !onNow || curLevelIdx[d] > effMax || capKHz < nonTurboMax;
+            if (want > curLevelIdx[d]) {
+                curLevelIdx[d] = want;
+                downNs[d] = 0ull;
+                voteForDomain(d);
+            } else if (want < curLevelIdx[d]) {
+                downNs[d] += ns;
+                const uint64_t hold = (heavyBurst && d == 2u) ? MARBLE_DOWN_HOLD_D2_NS : MARBLE_DOWN_HOLD_NS;
+                if (urgentDrop || downNs[d] >= hold) {
+                    curLevelIdx[d] = want;
+                    downNs[d] = 0ull;
+                    voteForDomain(d);
+                }
+            } else {
+                downNs[d] = 0ull;
+            }
+            if (curLevelIdx[d] > 0u) needActive = true;
+        }
+
+        if (l3Available && l3Levels.count > 0u) {
+            const int l3Quiet = marble_l3_idle_step(
+                &l3QuietSt, ns, onNow ? 1 : 0, heavyBurst ? 1 : 0,
+                activeGpuLoad ? 1 : 0, gpuBusyPm, overallBusiestPm, sumBusyPm);
+            marble_cpu_thermal_diag[14] = uint32_t(l3Quiet);
+            const uint8_t l3Mode = !onNow ? uint8_t(MARBLE_L3_MIN) : uint8_t(MARBLE_L3_MAX);
+            const unsigned wantL3 = marble_l3_target_index(
+                l3Levels.count, l3Mode, overallBusiestPm, heavyBurst ? 1 : 0, gpuBusyPm, l3Quiet);
+            if (wantL3 > l3CurIdx) {
+                l3CurIdx = wantL3;
+                l3DownNs = 0ull;
+                setL3State(l3Levels.index[l3CurIdx], l3CurIdx == 0u);
+            } else if (wantL3 < l3CurIdx) {
+                l3DownNs += ns;
+                if (!onNow || l3DownNs >= MARBLE_DOWN_HOLD_NS) {
+                    l3CurIdx = wantL3;
+                    l3DownNs = 0ull;
+                    setL3State(l3Levels.index[l3CurIdx], l3CurIdx == 0u);
+                }
+            } else {
+                l3DownNs = 0ull;
+            }
+        }
+        marble_cpu_dvfs_diag[12] = l3CurrentState;
+        __atomic_store_n(&voteLock, 0u, __ATOMIC_RELEASE);
+        ml_set_interrupts_enabled(interrupts);
+
+        if (memBcmEnabled) {
+            if (!memInitAttempted) {
+                uint64_t nowNs = 0;
+                absolutetime_to_nanoseconds(now, &nowNs);
+                if (nowNs >= bootNs + 3000000000ull) {
+                    memInitAttempted = true;
+                    (void)initMemBcm();
+                }
+            }
+            if (gMemBcm.ready) {
+                uint64_t memDownHoldNs = MARBLE_MEM_HOLD_DESK_NS;
+                uint32_t wantTier = marble_mem_bcm_want_tier(
+                    &memSt, onNow ? 1 : 0, heavyBurst ? 1 : 0,
+                    domainBusiestPm[1], domainBusiestPm[2], sumBusyPm, &memDownHoldNs);
+                const uint32_t maxTier = marble_mem_bcm_max_tier(
+                    &memSt, onNow ? 1 : 0, activeGpuLoad ? 1 : 0, gpuBusyPm,
+                    gpuMc != MARBLE_THERM_NONE && (pHotMc == MARBLE_THERM_NONE || gpuMc > pHotMc) ? gpuMc : pHotMc,
+                    memSt.mem_thermal_active);
+                marble_cpu_mem_diag[2] = wantTier;
+                marble_cpu_mem_diag[13] = maxTier;
+                marble_cpu_mem_diag[15] = memSt.hi_streak;
+                if (wantTier > maxTier) {
+                    wantTier = maxTier;
+                    ++marble_cpu_mem_diag[14];
+                }
+                if (wantTier > gMemBcm.tier) {
+                    memDownNs = 0ull;
+                    (void)sendMemBcmTier(wantTier);
+                } else if (wantTier < gMemBcm.tier) {
+                    memDownNs += ns;
+                    if (!onNow || gMemBcm.tier > maxTier || memDownNs >= memDownHoldNs) {
+                        if (sendMemBcmTier(wantTier)) memDownNs = 0ull;
+                    }
+                } else {
+                    memDownNs = 0ull;
+                }
+                if (gMemBcm.tier > 0u) needActive = true;
+            }
+        }
+        lastDisplayOn = onNow;
+        active = onNow && (needActive || domainBusiestPm[1] >= 300u || domainBusiestPm[2] >= 300u);
+    }
 }
 
 extern "C" void native_marble_cpu_start(void) {
@@ -262,51 +858,61 @@ extern "C" void native_marble_cpu_start(void) {
     }
     auto *base = reinterpret_cast<volatile uint32_t *>(mapping->getVirtualAddress());
     auto *pdmem = reinterpret_cast<volatile uint32_t *>(voteMap->getVirtualAddress());
-    // The third qcom,freq-domain DT cell is 4 for each EPSS domain.
     const unsigned lutCoreCount = 4;
     for (unsigned domain = 0; domain < 3; ++domain) {
         auto *registers = base + (domain + 1) * 0x400;
+        const uint32_t en = registers[0x0 / 4];
+        const uint32_t dcvs = registers[0xb0 / 4];
+        const uint32_t hwState = registers[0x20 / 4];
+        domainDcvsCtrl[domain] = dcvs;
+        DomainLevels &lvl = domLevels[domain];
+        lvl.count = 0;
         unsigned previous = registers[0x320 / 4], selected = 0, best = 0, last = 0;
         unsigned floor = UINT32_MAX, floorState = 0, offFrequency = 0, offState = 0;
+        unsigned maxAny = 0, maxAnyIdx = 0, maxAnyCore = 0, rowCount = 0;
         for (unsigned index = 0; index < 40; ++index) {
             uint32_t row = registers[0x100 / 4 + index];
             unsigned frequency = row >> 30 ? (row & 255) * 19200 : 300000;
+            unsigned coreCnt = (row >> 16) & 7;
             if (index && frequency == last) break;
             last = frequency;
-            if (((row >> 16) & 7) != lutCoreCount) continue;
-            if (frequency > best) {
-                selected = index;
-                best = frequency;
+            domainLutKHz[domain][index] = frequency;
+            rowCount = index + 1;
+            if (frequency > maxAny) { maxAny = frequency; maxAnyIdx = index; maxAnyCore = coreCnt; }
+            if (coreCnt != lutCoreCount) continue;
+            // Insert sorted ascending into lvl.
+            unsigned at = lvl.count;
+            while (at > 0 && lvl.khz[at - 1] > frequency) {
+                lvl.khz[at] = lvl.khz[at - 1];
+                lvl.index[at] = lvl.index[at - 1];
+                --at;
             }
-            if (frequency < floor) {
-                floor = frequency;
-                floorState = index;
-            }
-            if (frequency <= 1209600 && frequency > offFrequency) {
-                offFrequency = frequency;
-                offState = index;
-            }
+            lvl.khz[at] = frequency;
+            lvl.index[at] = uint8_t(index);
+            ++lvl.count;
+            if (frequency > best) { selected = index; best = frequency; }
+            if (frequency < floor) { floor = frequency; floorState = index; }
+            if (frequency <= 1209600 && frequency > offFrequency) { offFrequency = frequency; offState = index; }
         }
-        if (!best) {
-            IOLog("MarbleCPU: domain=%u has no normal operating point\n",domain);
+        domainLutCount[domain] = rowCount;
+        if (!best || !lvl.count) {
+            IOLog("MarbleCPU: domain=%u has no normal operating point (en=%x rows=%u maxAny=%u@%u/c%u)\n",
+                domain, en, rowCount, maxAny, maxAnyIdx, maxAnyCore);
             continue;
         }
+        curLevelIdx[domain] = lvl.count - 1;
         const unsigned lowTarget = best * 38 / 100;
         const unsigned midTarget = best * 72 / 100;
         unsigned lowFreq = 0, lowIdx = floorState, midFreq = 0, midIdx = selected;
-        last = 0;
-        for (unsigned index = 0; index < 40; ++index) {
+        for (unsigned index = 0; index < rowCount; ++index) {
             uint32_t row = registers[0x100 / 4 + index];
-            unsigned frequency = row >> 30 ? (row & 255) * 19200 : 300000;
-            if (index && frequency == last) break;
-            last = frequency;
             if (((row >> 16) & 7) != lutCoreCount) continue;
+            unsigned frequency = domainLutKHz[domain][index];
             if (frequency <= lowTarget && frequency > lowFreq) { lowFreq = frequency; lowIdx = index; }
             if (frequency <= midTarget && frequency > midFreq) { midFreq = frequency; midIdx = index; }
         }
-        // Match the EPSS driver's paired PDMEM and performance-state votes.
         pdmem[0x804 / 4 + domain] = selected;
-        registers[0x320 / 4] = selected;
+        writeDomainPerf(base, domain, selected);
         __asm__ volatile("dsb sy" ::: "memory");
         domainFrequency[domain] = best;
         domainState[domain] = registers[0x320 / 4];
@@ -321,42 +927,52 @@ extern "C" void native_marble_cpu_start(void) {
         marble_cpu_idle_power[5 + domain] = floorState;
         marble_cpu_idle_power[8 + domain] = selected;
         marble_cpu_idle_power[17 + domain] = domainState[domain];
-        IOLog("MarbleCPU: domain=%u state=%u->%u frequency_khz=%u low=%u(%u) mid=%u(%u) readback=%u\n",
-            domain, previous, selected, best, lowIdx, lowFreq, midIdx, midFreq, registers[0x320 / 4]);
+        marble_cpu_dvfs_diag[3 + domain] = best;
+        const unsigned hwKHz = (hwState & 0xffu) * 19200u;
+        IOLog("MarbleCPU: domain=%u en=%u dcvs=%x hw=%u state=%u->%u freq=%u levels=%u maxAny=%u(i%u/c%u) rb=%u\n",
+            domain, en & 1u, dcvs, hwKHz, previous, selected, best,
+            lvl.count, maxAny, maxAnyIdx, maxAnyCore, registers[0x320 / 4]);
     }
-    // marble-s-oss dcvs_epss.c: the L3 LUT starts at 0x100 and the
-    // shared vote is at 0x90 in the same EPSS block as the CPU domains.
-    unsigned l3Index=0,l3Frequency=0,l3Previous=0,l3Floor=UINT32_MAX;
-    for (unsigned index=0;index<40;++index) {
-        const uint32_t row=base[0x100/4+index];
-        const unsigned frequency=row>>30 ? (row&255)*19200 : 300000;
-        if (index && frequency==l3Previous) break;
-        l3Previous=frequency;
-        if (frequency>l3Frequency) {l3Frequency=frequency;l3Index=index;}
-        if (frequency && frequency < l3Floor) { l3Floor = frequency; l3Minimum = index; }
-    }
-    l3Maximum = l3Index;
-    l3MidState = l3Minimum;
-    unsigned l3MidFreq = 0;
-    l3Previous = 0;
-    const unsigned l3MidTarget = l3Frequency / 2;
+    unsigned l3Index = 0, l3Frequency = 0, l3Previous = 0, l3Floor = UINT32_MAX;
+    l3Levels.count = 0;
     for (unsigned index = 0; index < 40; ++index) {
         const uint32_t row = base[0x100 / 4 + index];
         const unsigned frequency = row >> 30 ? (row & 255) * 19200 : 300000;
         if (index && frequency == l3Previous) break;
         l3Previous = frequency;
-        if (frequency <= l3MidTarget && frequency > l3MidFreq) { l3MidFreq = frequency; l3MidState = index; }
+        unsigned at = l3Levels.count;
+        while (at > 0 && l3Levels.khz[at - 1] > frequency) {
+            l3Levels.khz[at] = l3Levels.khz[at - 1];
+            l3Levels.index[at] = l3Levels.index[at - 1];
+            --at;
+        }
+        l3Levels.khz[at] = frequency;
+        l3Levels.index[at] = uint8_t(index);
+        ++l3Levels.count;
+        if (frequency > l3Frequency) { l3Frequency = frequency; l3Index = index; }
+        if (frequency && frequency < l3Floor) { l3Floor = frequency; l3Minimum = index; }
     }
-    l3Available = l3Frequency && l3Floor != UINT32_MAX;
+    l3Maximum = l3Index;
+    l3MidState = l3Minimum;
+    unsigned l3MidFreq = 0;
+    const unsigned l3MidTarget = l3Frequency / 2;
+    for (unsigned i = 0; i < l3Levels.count; ++i) {
+        if (l3Levels.khz[i] <= l3MidTarget && l3Levels.khz[i] > l3MidFreq) {
+            l3MidFreq = l3Levels.khz[i];
+            l3MidState = l3Levels.index[i];
+        }
+    }
+    l3Available = l3Frequency && l3Floor != UINT32_MAX && l3Levels.count > 0;
     l3CurrentState = l3Maximum;
+    l3CurIdx = l3Levels.count ? l3Levels.count - 1 : 0;
     marble_cpu_l3_power[0] = l3Available ? l3Floor : 0;
     marble_cpu_l3_power[1] = l3Frequency;
-    marble_cpu_l3[0]=base[0x90/4];
-    base[0x90/4]=l3Index;
-    __asm__ volatile("dsb sy":::"memory");
-    marble_cpu_l3[1]=l3Index;marble_cpu_l3[2]=l3Frequency;marble_cpu_l3[3]=base[0x90/4];
-    IOLog("MarbleCPU: L3 state=%u->%u frequency_khz=%u readback=%u\n",
-        marble_cpu_l3[0],l3Index,l3Frequency,marble_cpu_l3[3]);
+    marble_cpu_l3[0] = base[0x90 / 4];
+    base[0x90 / 4] = l3Index;
+    __asm__ volatile("dsb sy" ::: "memory");
+    marble_cpu_l3[1] = l3Index; marble_cpu_l3[2] = l3Frequency; marble_cpu_l3[3] = base[0x90 / 4];
+    IOLog("MarbleCPU: L3 state=%u->%u frequency_khz=%u levels=%u readback=%u\n",
+        marble_cpu_l3[0], l3Index, l3Frequency, l3Levels.count, marble_cpu_l3[3]);
     const ml_topology_info_t *topology = ml_get_topology_info();
     uint32_t enabled = 0;
     for (unsigned cpu = 0; cpu < topology->num_cpus; ++cpu) {
@@ -371,17 +987,31 @@ extern "C" void native_marble_cpu_start(void) {
     frequencyRegisters = base;
     voteRegisters = pdmem;
     marble_cpu_idle_power[0] = marble_cpu_screen_budget[0] = 1;
-    unsigned dvfsArg = 1;
+    unsigned dvfsArg = 1, memArg = 1, brightArg = 1, eMinMHz = 768;
     PE_parse_boot_argn("marble-cpu-dvfs", &dvfsArg, sizeof(dvfsArg));
+    PE_parse_boot_argn("marble-mem-bcm", &memArg, sizeof(memArg));
+    PE_parse_boot_argn("marble-bright-save", &brightArg, sizeof(brightArg));
+    PE_parse_boot_argn("marble-e-min", &eMinMHz, sizeof(eMinMHz));
     dvfsEnabled = dvfsArg != 0;
+    memBcmEnabled = memArg != 0;
+    brightSaveEnabled = brightArg != 0;
+    baseEFloorKHz = eMinMHz * 1000u;
     dvfsPolicy.reset(2);
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
     l3SampleTicks = frequency * 64 / 1000;
     dvfsSampleTicks = frequency * 16 / 1000;
-    IOLog("MarbleCPU: bright-screen DVFS=%u sample_ticks=%llu l3_mid=%u\n",
-        dvfsEnabled ? 1u : 0u, dvfsSampleTicks, l3MidState);
+    IOLog("MarbleCPU: fuxi-parity DVFS=%u memBcm=%u brightSave=%u eMin=%u\n",
+        dvfsEnabled ? 1u : 0u, memBcmEnabled ? 1u : 0u, brightSaveEnabled ? 1u : 0u, eMinMHz);
     __atomic_store_n(&votesReady, 1u, __ATOMIC_RELEASE);
+    thread_t govThread = THREAD_NULL;
+    if (kernel_thread_start(governorThread, nullptr, &govThread) == KERN_SUCCESS && govThread) {
+        __atomic_store_n(&governorRunning, true, __ATOMIC_RELEASE);
+        thread_deallocate(govThread);
+        IOLog("MarbleCPU: fuxi-parity governor thread started (8ms/16ms/64ms)\n");
+    } else {
+        IOLog("MarbleCPU: governor thread start failed; falling back to idle hook\n");
+    }
     native_marble_system_sleep_configure();
 }
 

@@ -10,7 +10,8 @@
 #define BYTES 0x40000
 #define CB 0x22000
 extern "C" volatile uint32_t native_adreno_io_coherent,native_adreno_coherent_skips[4];
-IOReturn NativeAdrenoQueryCpu4K(NativeAdrenoCpuState *out)
+size_t NativeAdrenoCpuPageBytes() { return 4096; }
+IOReturn NativeAdrenoQueryCpuPages(NativeAdrenoCpuState *out)
 {CHECK(out);*out={};return kIOReturnSuccess;}
 /* Maintenance through a kernel mapping, counted for the buffers under test only (a map also cleans its new table pages this way):
  * their number and the operations in order. */

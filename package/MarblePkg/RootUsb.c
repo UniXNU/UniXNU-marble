@@ -42,6 +42,7 @@ STATIC BOOLEAN mRuntimeUsb;
 STATIC BOOLEAN mUsbStarted, mUsbRecovery, mUsbDraining;
 STATIC BOOLEAN mUsbReattachPending;
 STATIC UINT64 mUsbDetachedAt;
+STATIC UINT64 mUsbDetachedWait;
 STATIC UINT64 mUsbRetryAt, mUsbFrequency, mUsbLastCommand;
 STATIC UINT64 mUsbPolls, mUsbBusyTicks, mUsbWaits, mUsbTimeouts;
 STATIC UINT64 mUsbConnects, mUsbDisconnects, mUsbRestarts, mUsbErrors;
@@ -362,12 +363,14 @@ STATIC VOID UsbState(UINT32 State)
   mConnected=State==0;
   if (mConnected) {
     mUsbReattachPending=FALSE;
+    mUsbDetachedWait=0;
     ++mUsbConnects;
   }
   else {
     ++mUsbDisconnects;
     if (WasConnected && (mServiceStarted || mNativeTransport)) {
       mUsbDetachedAt=RootCounter();
+      mUsbDetachedWait=2*mUsbFrequency;
       mUsbReattachPending=TRUE;
     }
     mUsb->AbortXfer(EP_OUT);
@@ -379,9 +382,10 @@ STATIC BOOLEAN RetryDetachedUsb(VOID)
 {
   if (!mUsbReattachPending) return FALSE;
   UINT64 Now=RootCounter();
-  if (Now-mUsbDetachedAt<2*mUsbFrequency) return FALSE;
-  // Give the controller a chance to report a new connection. If it stays
-  // detached, restart once and then wait for the next connection event.
+  UINT64 Wait=mUsbDetachedWait ? mUsbDetachedWait : 2*mUsbFrequency;
+  if (Now-mUsbDetachedAt<Wait) return FALSE;
+  // Restart after a prolonged detach; resident mode re-arms periodic recovery
+  // inside RestartUsb() until the host completes a fresh connection.
   mUsbReattachPending=FALSE;
   mUsbRecovery=TRUE;
   mUsbRetryAt=Now;
@@ -406,7 +410,7 @@ STATIC VOID UsbIdle(BOOLEAN CommandWait)
   UINT64 Delay=mUsbFrequency/(mConnected ? 125 : 20);
   // Match the initial firmware enumeration cadence. HandleEvent services EP0
   // before the host finishes enumeration and a connected state is published.
-  if (!CommandWait || (mNativeTransport && !mConnected) ||
+  if (!CommandWait || ((mNativeTransport || mServiceStarted) && !mConnected) ||
       Now-mUsbLastCommand<mUsbFrequency/4) Delay=mUsbFrequency/1000;
   UINT64 Began=Now;
   do {
@@ -430,15 +434,28 @@ STATIC EFI_STATUS RestartUsb(VOID)
     mUsb->AbortXfer(EP_OUT);
     mUsb->AbortXfer(EP_IN);
     EFI_STATUS Status=mUsb->Stop();
-    if (EFI_ERROR(Status)) return Status;
+    if (EFI_ERROR(Status)) ++mUsbErrors;
     mUsbStarted=FALSE;
     if (mNativeTransport) gBS->Stall(NATIVE_USB_DISCONNECT_US);
+    else if (mServiceStarted && mUsbFrequency) {
+      UINT64 Began=RootCounter();
+      UINT64 Settle=mUsbFrequency/20;
+      while (RootCounter()-Began<Settle) {
+        ServiceWatchdog();
+        __asm__ volatile("wfe" ::: "memory");
+      }
+    }
   }
   EFI_STATUS Status=mUsb->StartEx(&Set);
   if (EFI_ERROR(Status)) return Status;
   mUsbStarted=TRUE;
   mUsbRecovery=FALSE;
   ++mUsbRestarts;
+  if (mServiceStarted && !mConnected && mUsbFrequency) {
+    mUsbDetachedAt=RootCounter();
+    mUsbDetachedWait=5*mUsbFrequency;
+    mUsbReattachPending=TRUE;
+  }
   if (!mRx) Status=mUsb->AllocateTransferBuffer(TRANSFER_BYTES,(VOID **)&mRx);
   if (EFI_ERROR(Status)) return Status;
   if (!mTx) Status=mUsb->AllocateTransferBuffer(TRANSFER_BYTES,(VOID **)&mTx);
@@ -483,6 +500,9 @@ STATIC INTN WaitTransfer(UINT8 Endpoint, VOID *Buffer, UINTN Expected, BOOLEAN C
       if (mUsbDraining) { mUsbDraining=FALSE; return -1; }
       if (RetryDetachedUsb()) return -1;
       UsbIdle(CommandWait);
+    } else if (mUsbReattachPending) {
+      // Delay detached restart while the controller is actively reporting events.
+      mUsbDetachedAt=RootCounter();
     }
   }
 }

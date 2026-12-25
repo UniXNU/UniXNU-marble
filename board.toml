@@ -8,6 +8,9 @@
 "soc_source" = "sm7475"
 "os_profile" = "kernel"
 
+["arch"]
+"page_size" = 16384
+
 ["components"]
 "include" = ["ArmDTPlatform", "ArmCpu", "DarwinBoot", "XnuPrelink", "RamBlock", "GopFramebuffer", "QcomGeniSpi", "ArmSmmu4K", "SoftwareAES", "AppleKeyStoreState"]
 
@@ -93,7 +96,7 @@
   "owner-staged-apps=1",
   "sheng-aks=1",
   "sheng-aks-sls=3",
-  "marble-display-scale=3",
+  "marble-display-scale=2",
   "marble-ui-identity=1601",
   "sheng-disable-jobs=com.apple.fairplayd.H2,com.apple.lskdd",
   "marble-skip-setup=1",
