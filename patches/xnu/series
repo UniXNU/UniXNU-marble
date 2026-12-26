@@ -25,4 +25,9 @@
 ../../patches/xnu-11417/audiomxd-rt-computation-19m.patch
 ../../patches/xnu-11417/vm-shared-region-trace-none.patch
 ../../patches/xnu-11417/vfs-union-fsid.patch
+../../patches/xnu-11417/jetsam-thread-wake-guard.patch
+../../patches/xnu-11417/swapin-io-priority.patch
+../../patches/xnu-11417/kqueue-wl-discover-only.patch
+../../patches/xnu-11417/vt-kobj-grant.patch
+../../patches/xnu-11417/swap-early-retry-and-budget.patch
 ../../patches/board/IOCPU.patch

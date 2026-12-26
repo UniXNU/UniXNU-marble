@@ -33,6 +33,27 @@ static const char board_bg_jobs[] =
  "com.apple.momentsd,com.apple.icloud.findmydeviced,"
  "com.apple.spotlightknowledged.updater,com.apple.tipsd";
 volatile int sheng_watchdog_policy_status=-1;
+extern uint32_t vm_compressor_mode __attribute__((weak_import));
+extern boolean_t memorystatus_freeze_enabled __attribute__((weak_import));
+extern int vm_num_swap_files __attribute__((weak_import));
+extern uint32_t memorystatus_frozen_count __attribute__((weak_import));
+extern uint64_t memorystatus_thaw_count_since_boot __attribute__((weak_import));
+extern void vm_swap_retry_creation(void) __attribute__((weak_import));
+
+static int ensure_swap_dir(proc_t p, uint64_t scratch) {
+ const char *vm_dir="/private/var/vm";
+ int32_t result=0;
+ int err=copyout(vm_dir,scratch,strlen(vm_dir)+1);
+ if(err)return err;
+ struct mkdir_args md={.path=scratch,.mode=0755};
+ err=mkdir(p,&md,&result);
+ if(err==EEXIST)err=0;
+ if(!err){
+  struct chmod_args ch={.path=scratch,.mode=0755};
+  (void)chmod(p,&ch,&result);
+ }
+ return err;
+}
 
 static int append_job(const char **cursor) {
  const char *start=*cursor,*end=start;
@@ -49,6 +70,15 @@ static int append_job(const char **cursor) {
 int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
  proc_t p=process;
  int enabled=0,error=0,fd=-1;int32_t result=0;
+ int vm_err=ensure_swap_dir(p,scratch);
+ if(!vm_err && &vm_swap_retry_creation)vm_swap_retry_creation();
+ uint32_t comp_mode=&vm_compressor_mode?vm_compressor_mode:0;
+ int frz_en=&memorystatus_freeze_enabled?(int)memorystatus_freeze_enabled:-1;
+ int sw_files=&vm_num_swap_files?vm_num_swap_files:-1;
+ uint32_t frozen=&memorystatus_frozen_count?memorystatus_frozen_count:0;
+ uint64_t thaw=&memorystatus_thaw_count_since_boot?memorystatus_thaw_count_since_boot:0;
+ printf("marble-freezer: vm_dir=%d vm_comp=%u freeze=%d swap=%d frozen=%u thaw=%llu\n",
+        vm_err,comp_mode,frz_en,sw_files,frozen,(unsigned long long)thaw);
  PE_parse_boot_argn("sheng-disable-watchdogd",&enabled,sizeof(enabled));
  if(!PE_parse_boot_argn("sheng-disable-jobs",jobs,sizeof(jobs)))jobs[0]=0;
  jobs[sizeof(jobs)-1]=0;

@@ -38,6 +38,7 @@
 
 ["adt"."defaults"."u32"]
 "kern.maxvnodes" = 66560
+"kern.vm_compressor" = 32
 "sleep-disabled" = 0
 
 ["adt"."buttons"."string"]

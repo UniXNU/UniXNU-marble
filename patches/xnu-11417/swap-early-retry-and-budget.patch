@@ -1,0 +1,114 @@
+Return ENOTSUP when DKIOCGETMAXSWAPWRITE reports zero daily budget, and retry
+early VM swapfile creation after /private/var/vm becomes writable.
+
+--- a/bsd/vm/vm_compressor_backing_file.c
++++ b/bsd/vm/vm_compressor_backing_file.c
+@@ -395,6 +395,9 @@ vm_swap_vol_get_budget(vnode_t vp, uint64_t *freeze_daily_budget)
+ 		if (vp->v_mount && vp->v_mount->mnt_devvp) {
+ 			devvp = vp->v_mount->mnt_devvp;
+ 			err = VNOP_IOCTL(devvp, DKIOCGETMAXSWAPWRITE, (caddr_t)freeze_daily_budget, 0, ctx);
++			if (err == 0 && *freeze_daily_budget == 0) {
++				err = ENOTSUP;
++			}
+ 		} else {
+ 			err = ENODEV;
+ 		}
+--- a/osfmk/vm/vm_compressor_backing_store_internal.h
++++ b/osfmk/vm/vm_compressor_backing_store_internal.h
+@@ -118,6 +118,7 @@ extern __startup_func void vm_compressor_swap_init_swap_file_limit(void);
+ struct vnode;
+ 
+ extern void vm_swapfile_open(const char *path, struct vnode **vp);
++extern void vm_swap_retry_creation(void);
+ extern void vm_swapfile_close(uint64_t path, struct vnode *vp);
+ extern int vm_swapfile_preallocate(struct vnode *vp, uint64_t *size, boolean_t *pin);
+ extern uint64_t vm_swapfile_get_blksize(struct vnode *vp);
+--- a/osfmk/vm/vm_compressor_backing_store.c
++++ b/osfmk/vm/vm_compressor_backing_store.c
+@@ -122,6 +122,8 @@ extern uint64_t         dont_trim_until_ts;
+ uint64_t                vm_swapfile_last_failed_to_create_ts = 0;
+ uint64_t                vm_swapfile_last_successful_create_ts = 0;
+ static bool             vm_swapfile_can_be_created = false;
++static bool             vm_swapfile_retry_pending = false;
++static int              vm_swapfile_early_retries = 0;
+ static bool             delayed_trim_handling_in_progress = false;
+ 
+ boolean_t               hibernate_in_progress_with_pinned_swap = FALSE;
+@@ -811,7 +813,22 @@ vm_swapfile_should_create(uint64_t now)
+ 
+ 	return (vm_num_swap_files < vm_num_swap_files_config) &&
+ 	       ((vm_swapfile_total_segs_alloced - vm_swapfile_total_segs_used) < (unsigned int)vm_swapfile_hiwater_segs) &&
+-	       (delta_failed_creation_ns > vm_swapfile_creation_delay_ns);
++	       (vm_swapfile_last_failed_to_create_ts == 0 || delta_failed_creation_ns > vm_swapfile_creation_delay_ns);
++}
++
++void
++vm_swap_retry_creation(void)
++{
++	if (!vm_swap_enabled) {
++		return;
++	}
++	lck_mtx_lock(&vm_swap_data_lock);
++	if (vm_num_swap_files == 0) {
++		vm_swapfile_last_failed_to_create_ts = 0;
++		vm_swapfile_retry_pending = true;
++		thread_wakeup((event_t)&vm_swapfile_create_needed);
++	}
++	lck_mtx_unlock(&vm_swap_data_lock);
+ }
+ 
+ bool vm_swapfile_create_thread_inited = false;
+@@ -862,10 +879,22 @@ vm_swapfile_create_thread_continue(__unused void *arg, __unused wait_result_t wr
+ 		lck_mtx_unlock(&vm_swap_data_lock);
+ 
+ 		if (vm_swap_create_file() == FALSE) {
+-			vm_swapfile_last_failed_to_create_ts = now;
++			lck_mtx_lock(&vm_swap_data_lock);
++			if (vm_swapfile_retry_pending) {
++				vm_swapfile_retry_pending = false;
++				vm_swapfile_last_failed_to_create_ts = 0;
++				lck_mtx_unlock(&vm_swap_data_lock);
++				continue;
++			}
++			vm_swapfile_last_failed_to_create_ts = mach_absolute_time();
++			lck_mtx_unlock(&vm_swap_data_lock);
+ 			HIBLOG("low swap: failed to create swapfile\n");
+ 		} else {
++			lck_mtx_lock(&vm_swap_data_lock);
+ 			vm_swapfile_last_successful_create_ts = now;
++			vm_swapfile_retry_pending = false;
++			vm_swapfile_early_retries = 0;
++			lck_mtx_unlock(&vm_swap_data_lock);
+ 		}
+ 	}
+ 	vm_swapfile_create_thread_running = 0;
+@@ -878,7 +907,14 @@ vm_swapfile_create_thread_continue(__unused void *arg, __unused wait_result_t wr
+ 		thread_wakeup((event_t)&compressor_store_stop_compaction);
+ 	}
+ 
+-	assert_wait((event_t)&vm_swapfile_create_needed, THREAD_UNINT);
++	if (vm_swap_enabled && vm_num_swap_files == 0 && !vm_swapfile_can_be_created &&
++	    !hibernate_in_progress_with_pinned_swap && !compressor_store_stop_compaction &&
++	    vm_swapfile_early_retries < 8) {
++		vm_swapfile_early_retries++;
++		assert_wait_timeout((event_t)&vm_swapfile_create_needed, THREAD_UNINT, 16000, NSEC_PER_MSEC);
++	} else {
++		assert_wait((event_t)&vm_swapfile_create_needed, THREAD_UNINT);
++	}
+ 
+ 	lck_mtx_unlock(&vm_swap_data_lock);
+ 
+@@ -2567,6 +2603,13 @@ vm_swap_max_budget(uint64_t *freeze_daily_budget)
+ 
+ 			vm_swapfile_close((uint64_t)&swapfilename, temp_vp);
+ 			temp_vp = NULL;
++			if (!vm_swapfile_can_be_created && vm_num_swap_files == 0) {
++				static bool retried_on_budget_open = false;
++				if (!retried_on_budget_open) {
++					retried_on_budget_open = true;
++					vm_swap_retry_creation();
++				}
++			}
+ 		} else {
+ 			*freeze_daily_budget = 0;
+ 		}

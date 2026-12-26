@@ -180,7 +180,9 @@ def main():
         # kern.maxvnodes: this kernel is built with CONFIG_VNODES=1024 (xsmall), so desiredvnodes clips to 1024 and the desktop's
         # ~1950 live vnodes made vnode jetsam kill idle daemons about once a second (int-102 log). XNU reads the value from /defaults
         # before it clips; this is its own formula, memory/64K + 1024, for the iPad7,1's 4 GiB.
-        node('defaults', [('sleep-disabled', struct.pack('<I', 1)), ('kern.maxvnodes', struct.pack('<I', 66560))]),
+        node('defaults', [('sleep-disabled', struct.pack('<I', 0)),
+                          ('kern.vm_compressor', struct.pack('<I', 32)),
+                          ('kern.maxvnodes', struct.pack('<I', 66560))]),
         node('options', []),
         node('pram', [('reg', struct.pack('<QQ', PANIC_BASE, PANIC_SIZE))]),
         # The original AppleImage4 panics without a product node. Name and model are the

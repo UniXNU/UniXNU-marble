@@ -351,7 +351,11 @@ static void ssc_send_queries(void)
             } else { native_ssc_stats[5]++; break; }
         }
         if (gCapture && sensor->attr && !sensor->requested) {
-            int n = marble_ssc_encode_enable(sensor->suid, i >= 2, ++gSscTxn, packet, sizeof packet);
+            int n = i < 2
+                ? marble_ssc_encode_enable_batched(sensor->suid,
+                    __atomic_load_n(&gDesiredDisplayOn, __ATOMIC_ACQUIRE) ? 100000u : 250000u,
+                    ++gSscTxn, packet, sizeof packet)
+                : marble_ssc_encode_enable(sensor->suid, i >= 2, ++gSscTxn, packet, sizeof packet);
             if (n <= 0 || ssc_send(packet, (size_t)n)) { native_ssc_stats[5]++; break; }
             sensor->requested = 1;
         }
@@ -371,17 +375,15 @@ void marble_ssc_sync_display(void)
     if (want == gAppliedDisplayOn) return;
     uint8_t packet[256];
     int ok = 1;
-    // Accel (index 0): 150 ms batching while screen off, real-time while screen on.
+    // Accel (index 0): 250 ms batching while screen off, 100 ms while screen on to avoid 100+ Hz wake storms.
     if (gSensors[0].requested && (gSensors[0].suid.low || gSensors[0].suid.high)) {
-        int n = want
-            ? marble_ssc_encode_enable(gSensors[0].suid, 0, ++gSscTxn, packet, sizeof packet)
-            : marble_ssc_encode_enable_batched(gSensors[0].suid, 150000u, ++gSscTxn, packet, sizeof packet);
+        int n = marble_ssc_encode_enable_batched(gSensors[0].suid, want ? 100000u : 250000u, ++gSscTxn, packet, sizeof packet);
         if (n <= 0 || ssc_send(packet, (size_t)n)) { native_ssc_stats[5]++; ok = 0; }
     }
-    // Gyroscope (index 1): disabled during screen-off, re-enabled on wake.
+    // Gyroscope (index 1): disabled during screen-off, 100 ms batched while screen on.
     if (gSensors[1].requested && (gSensors[1].suid.low || gSensors[1].suid.high)) {
         int n = want
-            ? marble_ssc_encode_enable(gSensors[1].suid, 0, ++gSscTxn, packet, sizeof packet)
+            ? marble_ssc_encode_enable_batched(gSensors[1].suid, 100000u, ++gSscTxn, packet, sizeof packet)
             : marble_ssc_encode_disable(gSensors[1].suid, ++gSscTxn, packet, sizeof packet);
         if (n <= 0 || ssc_send(packet, (size_t)n)) { native_ssc_stats[5]++; ok = 0; }
     }

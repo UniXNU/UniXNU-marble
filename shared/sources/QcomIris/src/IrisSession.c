@@ -183,6 +183,7 @@ static int apply_setter(struct qcom_iris_session *s, enum qcom_iris_cap id)
     case SetStage: {
         uint32_t mode = 2;
         if (!s->encoder && res_is_less_than(s->src_width, s->src_height, 1280, 720)) mode = 1;
+        s->caps[id].value = mode;
         return property_u32(s, c->hfi_id, port, HFI_PAYLOAD_U32, mode);
     }
     case SetPipe: return property_u32(s, c->hfi_id, port, HFI_PAYLOAD_U32, cap_value(s, QcomIrisCapPipe));
@@ -202,7 +203,8 @@ static int apply_setter(struct qcom_iris_session *s, enum qcom_iris_cap id)
         return property_u32(s, c->hfi_id, port, HFI_PAYLOAD_U32_ENUM, v);
     }
     case SetBitrateGen2: {
-        uint32_t max_bitrate = cap_value(s, QcomIrisCapEntropyMode) == QcomIrisEntropyCabac ? CABAC_MAX_BITRATE : CAVLC_MAX_BITRATE;
+        uint32_t max_bitrate = (!h264(s) || cap_value(s, QcomIrisCapEntropyMode) == QcomIrisEntropyCabac)
+                               ? CABAC_MAX_BITRATE : CAVLC_MAX_BITRATE;
         uint32_t bitrate = cap_value(s, id);
         if (bitrate > max_bitrate) bitrate = max_bitrate;
         return property_u32(s, c->hfi_id, port, HFI_PAYLOAD_U32, bitrate);
@@ -299,7 +301,7 @@ static int apply_setter(struct qcom_iris_session *s, enum qcom_iris_cap id)
         return property_u32(s, c->hfi_id, port, HFI_PAYLOAD_U32, cap_value(s, id));
     }
     case SetLayerType: {
-        if (s->hfi_rc_type == HFI_RATE_CONTROL_CQ || s->hfi_rc_type == HFI_RATE_CONTROL_OFF) return -EINVAL_;
+        if (s->hfi_rc_type == HFI_RC_CQ || s->hfi_rc_type == HFI_RC_OFF) return -EINVAL_;
         uint32_t type;
         if (h264(s)) {
             if (!cap_value(s, QcomIrisCapLayerEnable) || !cap_value(s, QcomIrisCapLayerCountH264)) return -EINVAL_;
@@ -560,7 +562,7 @@ static int persist(struct qcom_iris_session *s, uint32_t type)
 }
 
 /* ---- config params (iris_hfi_gen2_session_set_config_params) ---- */
-static uint32_t codec_align(const struct qcom_iris_session *s) {return s->codec == QcomIrisCodecHevc ? 32 : 16;}
+static uint32_t codec_align(const struct qcom_iris_session *s) {return s->codec == QcomIrisCodecH264 ? 16 : 32;}
 static uint32_t color_info(const struct qcom_iris_session *s)
 {
     uint32_t primaries = HFI_PRIMARIES_RESERVED, transfer = HFI_TRANSFER_RESERVED, matrix = HFI_MATRIX_COEFF_RESERVED;
@@ -604,8 +606,9 @@ static int config_param(struct qcom_iris_session *s, uint32_t type, bool input)
     }
     case HFI_PROP_CODED_FRAMES: s->src_subcr.coded_frames = HFI_BITMASK_FRAME_MBS_ONLY_FLAG;
         return property_u32(s, type, port, HFI_PAYLOAD_U32, HFI_BITMASK_FRAME_MBS_ONLY_FLAG);
-    case HFI_PROP_LUMA_CHROMA_BIT_DEPTH: s->src_subcr.bit_depth = BIT_DEPTH_8;
-        return property_u32(s, type, port, HFI_PAYLOAD_U32, BIT_DEPTH_8);
+    case HFI_PROP_LUMA_CHROMA_BIT_DEPTH:
+        s->src_subcr.bit_depth = cap_value(s, QcomIrisCapBitDepth);
+        return property_u32(s, type, port, HFI_PAYLOAD_U32, s->src_subcr.bit_depth);
     case HFI_PROP_BUFFER_FW_MIN_OUTPUT_COUNT: s->src_subcr.fw_min_count = s->output_min_count;
         return property_u32(s, type, port, HFI_PAYLOAD_U32, s->output_min_count);
     case HFI_PROP_PIC_ORDER_CNT_TYPE: s->src_subcr.pic_order_cnt = 0;
@@ -849,12 +852,16 @@ int qcom_iris_decoder_start_output(struct qcom_iris_session *s, uint32_t output_
     if (output_height) s->dst_height = output_height;
     int r = config_params(s, false);
     if (r) return r;
-    destroy_unqueued(s, dec_output_internal, COUNT(dec_output_internal));
-    r = create_internal(s, QcomIrisBufDpb);
-    if (r) return r;
     const bool first_ipsc = s->sub_state & QcomIrisSubFirstIpsc;
     const bool drain_active = (s->sub_state & QcomIrisSubDrain) && (s->sub_state & QcomIrisSubDrainLast);
     const bool drc_active = (s->sub_state & QcomIrisSubDrc) && (s->sub_state & QcomIrisSubDrcLast);
+    destroy_unqueued(s, dec_output_internal, COUNT(dec_output_internal));
+    if (drc_active) {
+        r = release_internal(s, QcomIrisBufDpb);
+        if (r) return r;
+    }
+    r = create_internal(s, QcomIrisBufDpb);
+    if (r) return r;
     uint32_t clear = 0;
     if (drc_active) clear = QcomIrisSubDrc | QcomIrisSubDrcLast;
     else if (drain_active) clear = QcomIrisSubDrain | QcomIrisSubDrainLast;

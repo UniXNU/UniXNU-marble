@@ -53,7 +53,15 @@ extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint3
 // link bits << 8, [6] RSC DRV id, [7] adsp.mbn KiB, [8] ms from the start call to "ready", [9] GLINK messages in, [10] out, [11] channels
 // up (bit per client) | version agreed << 14 | link broken << 15, [12] channel opens nobody serves, [13] last SCM x0, [14] its x1,
 // [15] votes: lcx index | lmx index << 8 | RSC done interrupts << 16
-extern "C" {volatile int32_t native_adsp_stats[16]; char native_adsp_text[96];}
+extern "C" {
+volatile int32_t native_adsp_stats[16];
+char native_adsp_text[96];
+volatile uint32_t marble_ipcc_client_irqs[4];
+char marble_adsp_chan_names[8][24];
+volatile uint32_t marble_adsp_chan_rx[8];
+char marble_slpi_chan_names[8][24];
+volatile uint32_t marble_slpi_chan_rx[8];
+}
 
 namespace {
 enum Stage {
@@ -181,17 +189,29 @@ void ipccIrq(void *) {
         wr(gIpcc, QCOM_IPCC_RECV_CLEAR, id);
         if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) {
             __atomic_fetch_add(&gSmp2pGeneration, 1, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&marble_ipcc_client_irqs[0], 1, __ATOMIC_RELAXED);
             bits |= kEvSmp2p;
         }
-        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvGlink;
+        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) {
+            __atomic_fetch_add(&marble_ipcc_client_irqs[0], 1, __ATOMIC_RELAXED);
+            bits |= kEvGlink;
+        }
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_SLPI, QCOM_IPCC_SIGNAL_SMP2P)) {
             if (gSlpiRuntime)
                 __atomic_fetch_add(reinterpret_cast<volatile uint32_t *>(&native_slpi_stats[14]), 1, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&marble_ipcc_client_irqs[1], 1, __ATOMIC_RELAXED);
             bits |= kEvSlpiSmp2p;
         }
-        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_SLPI, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvSlpiGlink;
-        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvAop;
+        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_SLPI, QCOM_IPCC_SIGNAL_GLINK_QMP)) {
+            __atomic_fetch_add(&marble_ipcc_client_irqs[1], 1, __ATOMIC_RELAXED);
+            bits |= kEvSlpiGlink;
+        }
+        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) {
+            __atomic_fetch_add(&marble_ipcc_client_irqs[2], 1, __ATOMIC_RELAXED);
+            bits |= kEvAop;
+        }
         else if ((id >> 16) == QCOM_IPCC_CLIENT_MPSS) {
+            __atomic_fetch_add(&marble_ipcc_client_irqs[3], 1, __ATOMIC_RELAXED);
             MarbleMpssIrqFn fn = __atomic_load_n(&gMpssIrqFn, __ATOMIC_ACQUIRE);
             if (fn) fn(id & 0xffffu, __atomic_load_n(&gMpssIrqCtx, __ATOMIC_ACQUIRE));
         }
@@ -521,6 +541,19 @@ void clientState(void *context, QcomGlinkChannel *, int up) {
 }
 void clientReceive(void *context, QcomGlinkChannel *, const uint8_t *data, uint32_t length) {
     MarbleAdspChannel *c = static_cast<MarbleAdspChannel *>(context);
+    if (c >= gClients && c < gClients + kClients) {
+        const unsigned idx = unsigned(c - gClients);
+        if (idx < 8u) {
+            if (!marble_adsp_chan_names[idx][0]) strlcpy(marble_adsp_chan_names[idx], c->name, sizeof(marble_adsp_chan_names[idx]));
+            __atomic_fetch_add(&marble_adsp_chan_rx[idx], 1, __ATOMIC_RELAXED);
+        }
+    } else if (gSlpiRuntime && gSlpiClients && c >= gSlpiClients && c < gSlpiClients + kClients) {
+        const unsigned idx = unsigned(c - gSlpiClients);
+        if (idx < 8u) {
+            if (!marble_slpi_chan_names[idx][0]) strlcpy(marble_slpi_chan_names[idx], c->name, sizeof(marble_slpi_chan_names[idx]));
+            __atomic_fetch_add(&marble_slpi_chan_rx[idx], 1, __ATOMIC_RELAXED);
+        }
+    }
     if (c->client.receive) c->client.receive(c->context, data, length);
 }
 void applyClients() {

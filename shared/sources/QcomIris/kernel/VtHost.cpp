@@ -150,6 +150,14 @@ constexpr uint32_t FinishMs = 2000;   // a dfin with no frame coming out for thi
 // its age once HardDeviceSessions are (makeRoom); a session closed so starts again at its next sync sample, or from the frames
 // since its last (MaxReplay).
 constexpr unsigned SoftDeviceSessions = 2, HardDeviceSessions = 3;
+constexpr unsigned SoftLightDeviceSessions = 5, HardLightDeviceSessions = 6;
+constexpr uint64_t LightSessionPixelBudget = 12ULL * 1000 * 1000;
+
+void sessionLimits(uint64_t activePixels, bool anyTenBit, unsigned &softCap, unsigned &hardCap) {
+    const bool light = !anyTenBit && activePixels <= LightSessionPixelBudget;
+    softCap = light ? SoftLightDeviceSessions : SoftDeviceSessions;
+    hardCap = light ? HardLightDeviceSessions : HardDeviceSessions;
+}
 constexpr uint32_t EvictIdleMs = 500;
 // A session let go is drained first (its last frames, which the codec keeps for reordering till the stream ends, handed over with
 // pixels): for at most EvictDrainMs, and only one with at most EvictFrames still to hand over. The player gives no dfin till much
@@ -214,7 +222,7 @@ IOUserClient *openSurfaceClient(task_t task) {
 }
 
 // IOSurface.framework's selectors (IOSurfaceRootUserClient, iPadOS 27).
-enum : uint32_t { SurfaceLookup = 4, SurfaceLookupFromPort = 0x22, SurfaceCreatePort = 0x23 };
+enum : uint32_t { SurfaceRelease = 1, SurfaceLookup = 4, SurfaceLookupFromPort = 0x22, SurfaceCreatePort = 0x23 };
 
 IOReturn surfaceMethod(IOUserClient *client, uint32_t selector, const uint64_t *input, uint32_t inputCount, uint64_t *output,
                        uint32_t outputCount, void *structure, uint32_t structureSize) {
@@ -255,6 +263,14 @@ IOUserClient *processSurfaceClient(int pid) {
     }
     clients->release();
     return found;
+}
+
+void releaseSurface(IOUserClient *client, uint32_t id) {
+    if (client && id) {
+        const uint64_t input = id;
+        const IOReturn r = surfaceMethod(client, SurfaceRelease, &input, 1, nullptr, 0, nullptr, 0);
+        if (r != kIOReturnSuccess) failed(43, r);
+    }
 }
 
 bool lookupSurface(IOUserClient *client, uint32_t id, SurfaceView &view, IOUserClient *holder = nullptr) {
@@ -2123,7 +2139,19 @@ int queueEncodeFrame(Session *s, const uint8_t *m, uint32_t n, const uint32_t *s
         if (!s->surfaces) s->surfaces = openSurfaceClient(s->client->task);
         if (!s->holder) s->holder = processSurfaceClient(s->client->pid);
         surface = s->surfaces && s->holder && lookupSurface(s->surfaces, surfaces[0], view, s->holder);
-        if (surface && s->knownCount < 48) s->known[s->knownCount++] = {surfaces[0], view};
+        if (surface) {
+            if (view.format != cc("420v") && view.format != cc("420f")) {
+                releaseSurface(s->surfaces, view.id);
+                IOLockUnlock(s->surfaceLock);
+                return -12902;
+            }
+            if (s->knownCount >= 48) {
+                releaseSurface(s->surfaces, s->known[0].id);
+                memmove(&s->known[0], &s->known[1], (s->knownCount - 1) * sizeof(s->known[0]));
+                --s->knownCount;
+            }
+            s->known[s->knownCount++] = {surfaces[0], view};
+        }
     }
     IOLockUnlock(s->surfaceLock);
     if (!surface) { failed(97, int32_t(surfaces[0])); return -12902; }
@@ -2396,7 +2424,7 @@ bool decodableFormat(const ImageDescription &d) {
         return chroma == 1 && lumaDepth <= 10 && chromaDepth <= 10;
     }
     if (d.codec == cc("vp09")) {
-        if (find(d.extensions, d.extensionsSize, cc("vpcC"), record) && record.size >= 8) {
+        if (find(d.extensions, d.extensionsSize, cc("vpcC"), record) && record.size >= 12 && record.body[0] == 1) {
             const uint8_t profile = record.body[4], bitDepth = record.body[6] >> 4;
             return (profile == 0 || profile == 2) && (bitDepth == 8 || bitDepth == 10);
         }
@@ -2480,10 +2508,14 @@ bool makeRoom(Session *self, bool force = false) {
         const uint64_t now = mach_absolute_time();
         IOLockLock(gTableLock);
         unsigned open = 0;
+        uint64_t activePixels = uint64_t(self->width) * uint64_t(self->height);
+        bool anyTenBit = self->tenBit;
         Session *oldest = nullptr, *oldestIdle = nullptr, *oldestDone = nullptr;
         for (Session *s : gTable) {
             if (!s || s == self || !s->open || !s->workerRunning || s->evict) continue;
             ++open;
+            activePixels += uint64_t(s->width) * uint64_t(s->height);
+            anyTenBit = anyTenBit || s->tenBit;
             if (!oldest || s->lastInputAt < oldest->lastInputAt) oldest = s;
             const bool drainable = s->outstandingCount <= EvictFrames && s->inputHead == s->inputTail;
             if (drainable && (!oldestDone || s->lastInputAt < oldestDone->lastInputAt)) oldestDone = s;
@@ -2498,7 +2530,9 @@ bool makeRoom(Session *self, bool force = false) {
         // Never one with more than EvictFrames still to hand over, but for a device refusal: the player shows a clip seconds
         // after reading it in, and a clip on screen whose frames all came back without pixels killed it (11-04 on the reference device, v3:
         // dropped or failed alike). Past HardDeviceSessions, the least recently fed of those, idle or not (it starts again).
-        Session *victim = force && !any ? oldest : open >= HardDeviceSessions ? oldestDone : open >= SoftDeviceSessions ? oldestIdle : nullptr;
+        unsigned softCap = SoftDeviceSessions, hardCap = HardDeviceSessions;
+        sessionLimits(activePixels, anyTenBit, softCap, hardCap);
+        Session *victim = force && !any ? oldest : open >= hardCap ? oldestDone : open >= softCap ? oldestIdle : nullptr;
         if (victim) {
             IOLockLock(victim->lock);
             victim->evict = true;
@@ -2889,7 +2923,14 @@ int vt_host_message(void *host, const uint8_t *m, uint32_t n, const uint32_t *su
                     if (!s->holder) s->holder = processSurfaceClient(c->pid);
                     surface = s->holder && lookupSurface(s->surfaces, surfaces[0], view, s->holder);
                 }
-                if (surface && s->knownCount < 48) s->known[s->knownCount++] = {surfaces[0], view};
+                if (surface) {
+                    if (s->knownCount >= 48) {
+                        releaseSurface(s->surfaces, s->known[0].id);
+                        memmove(&s->known[0], &s->known[1], (s->knownCount - 1) * sizeof(s->known[0]));
+                        --s->knownCount;
+                    }
+                    s->known[s->knownCount++] = {surfaces[0], view};
+                }
             }
             IOLockUnlock(s->surfaceLock);
             if (!surface) failed(42, int32_t(surfaces[0]));

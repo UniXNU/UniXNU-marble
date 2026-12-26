@@ -66,6 +66,7 @@ static bool isRenderServer(const char *name,size_t size) {return !strncmp(name,k
 extern "C" volatile uint32_t native_adreno_table_switches[8];
 /* The plugin's telemetry table (rows of text the Metal bridge keeps), sent as markers: 0xC000|row starts a row, 0x8000|(a<<7)|b appends two characters. */
 extern "C" {char native_adreno_metal_rows[48][96];volatile uint32_t native_adreno_metal_rows_seq;}
+extern "C" {char native_adreno_metal_log[256][96];volatile uint32_t native_adreno_metal_log_seq;}
 
 extern "C" {
 /* What the processes that reached this driver did, for the boot diagnostic page. Plain counters and short strings. */
@@ -1757,13 +1758,23 @@ extern "C" IOReturn native_adreno_new_user_client(IOService *provider,task_t own
          * so the plugin's Turnip watchdog can report while Turnip itself holds its connection slot. Not counted as markers. */
         if(value>=0x8000) {
             static unsigned row=48,length;
+            static unsigned ringSlot=0,ringLen=0;
             if(value>=0xC000) {
                 row=value&0x3f;length=0;
                 if(row<48)memset(native_adreno_metal_rows[row],0,sizeof(native_adreno_metal_rows[row]));
-                native_adreno_metal_rows_seq=native_adreno_metal_rows_seq+1;
-            } else if(row<48) {
+                const uint32_t rseq=native_adreno_metal_rows_seq;
+                native_adreno_metal_rows_seq=rseq+1;
+                const uint32_t lseq=native_adreno_metal_log_seq;
+                ringSlot=lseq&255u;ringLen=0;
+                memset(native_adreno_metal_log[ringSlot],0,sizeof(native_adreno_metal_log[ringSlot]));
+                native_adreno_metal_log_seq=lseq+1;
+            } else {
                 const char pair[2]={char((value>>7)&0x7f),char(value&0x7f)};
-                for(unsigned i=0;i<2;++i)if(pair[i] && length<sizeof(native_adreno_metal_rows[row])-1)native_adreno_metal_rows[row][length++]=pair[i];
+                for(unsigned i=0;i<2;++i) {
+                    if(!pair[i]) continue;
+                    if(row<48 && length<sizeof(native_adreno_metal_rows[row])-1)native_adreno_metal_rows[row][length++]=pair[i];
+                    if(ringLen<sizeof(native_adreno_metal_log[ringSlot])-1)native_adreno_metal_log[ringSlot][ringLen++]=pair[i];
+                }
             }
             return kIOReturnUnsupported;
         }

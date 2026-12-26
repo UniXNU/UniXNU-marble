@@ -1,10 +1,47 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Publishes AppleVideoToolboxParavirtualizationDriver once MarbleVideo.cpp has the VPU2 platform ready. */
+#include <IOKit/IOLib.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOUserClient.h>
+#include <libkern/c++/OSIterator.h>
+#include <string.h>
+
 extern "C" int vt_paravirt_attach(void);
 extern "C" volatile int native_vtpv_stats[4];
 volatile int native_vtpv_stats[4];
 
+extern "C" boolean_t native_vt_connect_granted(void *obj)
+{
+    IOUserClient *client = OSDynamicCast(IOUserClient, static_cast<OSObject *>(obj));
+    return client && strcmp(client->getMetaClass()->getClassName(),
+                            "AppleVideoToolboxParavirtualizationUserClient") == 0;
+}
+
+static bool grantVideoToolboxSandbox(void)
+{
+    IOService *resources = IOService::getResourceService();
+    if (!resources) return false;
+    bool granted = false;
+    OSIterator *it = resources->getChildIterator(gIOServicePlane);
+    if (!it) return false;
+    while (OSObject *obj = it->getNextObject()) {
+        IOService *svc = OSDynamicCast(IOService, obj);
+        if (svc && strcmp(svc->getMetaClass()->getClassName(),
+                          "AppleVideoToolboxParavirtualizationDriver") == 0) {
+            svc->setProperty("NativeSandboxGrantProcess", "*");
+            granted = true;
+            break;
+        }
+    }
+    it->release();
+    return granted;
+}
+
 extern "C" void qcom_iris_video_publish(void)
 {
-    native_vtpv_stats[0] = vt_paravirt_attach() ? -1 : 1;
+    const int rc = vt_paravirt_attach();
+    const bool granted = !rc ? grantVideoToolboxSandbox() : false;
+    native_vtpv_stats[0] = rc ? -1 : 1;
+    native_vtpv_stats[1] = granted ? 1 : 0;
+    printf("[marble-video] vtpv attach rc=%d grant=%d\n", rc, granted ? 1 : 0);
 }
