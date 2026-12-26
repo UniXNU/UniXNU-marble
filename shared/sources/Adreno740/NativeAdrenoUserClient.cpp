@@ -1023,33 +1023,46 @@ IOReturn NativeAdrenoUserClient::setMetadata(const NativeAdrenoAbiMetadata *requ
             native_marble_clear_ubwc_by_anchor(entry->memory.spans()[0].physical);
         return kIOReturnSuccess;
     }
-    if(request->bytes==28 && memcmp(request->text,"UBWC",4)==0) {
-        if(!entry->imported || !&native_marble_note_ubwc_companion)return kIOReturnUnsupported;
+    const bool pair=request->bytes==28 && memcmp(request->text,"UBWC",4)==0;
+    const bool inPlace=request->bytes==20 && memcmp(request->text,"UBW4",4)==0;
+    const bool query=request->bytes==4 && memcmp(request->text,"DPUQ",4)==0;
+    if(pair || inPlace || query) {
+        if(!entry->imported || !&native_marble_dpu_ubwc_mode || native_marble_dpu_ubwc_mode()<=0)
+            return kIOReturnUnsupported;
         const NativeAdrenoPhysicalSpan *iosSpans=entry->memory.spans();
         if(!iosSpans || !entry->memory.spanCount() || !iosSpans[0].physical)return kIOReturnBadArgument;
-        uint64_t compHandle=0;uint32_t layout[4]={};
-        memcpy(&compHandle,request->text+4,8);
-        memcpy(layout,request->text+12,16);
-        Entry *comp=find(compHandle);
-        if(!comp || comp->unreleasable || !comp->imported || !comp->memory.importedDescriptor())return kIOReturnBadArgument;
-        if(!native_marble_note_ubwc_companion(iosSpans[0].physical,comp->memory.importedDescriptor(),
-            layout[3],layout[0],layout[1],layout[2]))return kIOReturnUnsupported;
-    } else if(request->bytes==20 && memcmp(request->text,"UBW4",4)==0) {
-        if(!entry->imported || !&native_marble_note_ubwc_surface)return kIOReturnUnsupported;
-        const NativeAdrenoPhysicalSpan *iosSpans=entry->memory.spans();
-        if(!iosSpans || !entry->memory.spanCount() || !iosSpans[0].physical)return kIOReturnBadArgument;
+        const uint64_t anchor=iosSpans[0].physical;
+        if(query) {
+            if(!&native_legacy_is_direct_surface_pa)return kIOReturnUnsupported;
+            return native_legacy_is_direct_surface_pa(anchor)?kIOReturnSuccess:kIOReturnNotFound;
+        }
         uint32_t layout[4]={};
-        memcpy(layout,request->text+4,16);
-        if(!native_marble_note_ubwc_surface(iosSpans[0].physical,
-            layout[3],layout[0],layout[1],layout[2]))return kIOReturnUnsupported;
-    } else if(request->bytes==4 && memcmp(request->text,"DPUQ",4)==0) {
-        const int ubwcMode=&native_marble_dpu_ubwc_mode?native_marble_dpu_ubwc_mode():0;
-        if(ubwcMode<1 || ubwcMode>2)return kIOReturnUnsupported;
-        if(!entry->imported)return kIOReturnUnsupported;
-        const NativeAdrenoPhysicalSpan *iosSpans=entry->memory.spans();
-        if(!iosSpans || !entry->memory.spanCount() || !iosSpans[0].physical)return kIOReturnUnsupported;
-        if(!&native_legacy_is_direct_surface_pa ||
-           !native_legacy_is_direct_surface_pa(iosSpans[0].physical))return kIOReturnUnsupported;
+        memcpy(layout,request->text+(pair?12:4),sizeof(layout));
+        if(!layout[0] || (layout[0]&4095u) || layout[0]>=layout[3] ||
+           !layout[1] || layout[1]>0xffff || (layout[1]&255u) ||
+           !layout[2] || layout[2]>0xffff || (layout[2]&63u))return kIOReturnBadArgument;
+        if(pair) {
+            if(!&native_marble_note_ubwc_companion)return kIOReturnUnsupported;
+            uint64_t compHandle=0;
+            memcpy(&compHandle,request->text+4,sizeof(compHandle));
+            Entry *comp=find(compHandle);
+            if(!comp || comp==entry || comp->unreleasable || !comp->imported || comp->memory.readOnly() ||
+               !comp->memory.importedDescriptor() || comp->memory.bytes()<layout[3] ||
+               !comp->memory.spans() || !comp->memory.spanCount() ||
+               comp->memory.spans()[0].physical==anchor)return kIOReturnBadArgument;
+            if(!native_marble_note_ubwc_companion(anchor,comp->memory.importedDescriptor(),
+                layout[3],layout[0],layout[1],layout[2]))return kIOReturnNoResources;
+            if(comp->metadata_bytes==20 && !memcmp(comp->metadata,"UBW4",4) && &native_marble_clear_ubwc_surface)
+                native_marble_clear_ubwc_surface(comp->memory.spans()[0].physical);
+            memcpy(comp->metadata,"UBWC",4);
+            comp->metadata_bytes=4;
+            return kIOReturnSuccess;
+        }
+        if(!&native_marble_note_ubwc_surface)return kIOReturnUnsupported;
+        if(entry->memory.bytes()<layout[3])return kIOReturnBadArgument;
+        if(entry->metadata_bytes==20 && !memcmp(entry->metadata,request->text,20))return kIOReturnSuccess;
+        if(!native_marble_note_ubwc_surface(anchor,layout[3],layout[0],layout[1],layout[2]))
+            return kIOReturnNoResources;
     }
     if(request->bytes)memcpy(entry->metadata,request->text,request->bytes);
     entry->metadata_bytes=request->bytes;

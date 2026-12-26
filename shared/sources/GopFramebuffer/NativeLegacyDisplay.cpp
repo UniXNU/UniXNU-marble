@@ -19,6 +19,7 @@ extern "C" volatile uint32_t marble_vblank_diag[10];
 #include "NativeGOPWire.h"
 #include "NativeHalfCodes.h"
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -97,7 +98,7 @@ extern "C" void native_adreno_register_display_wake(void (*)(void *),void *) __a
 extern "C" void native_adreno_arm_display_watch(uint32_t,uint32_t,uint32_t,bool) __attribute__((weak_import));
 extern "C" void native_adreno_disarm_display_watch(void) __attribute__((weak_import));
 extern "C" int native_marble_dpu_ubwc_mode(void) __attribute__((weak_import));
-extern "C" bool native_marble_query_ubwc_surface(uint64_t,uint32_t *,uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
+extern "C" bool native_marble_snapshot_ubwc(uint64_t,const IOMemoryDescriptor *,MarbleUbwc::Layout *);
 extern "C" bool native_marble_retain_ubwc_companion(uint64_t,IOMemoryDescriptor **,uint32_t *,uint32_t *,uint32_t *,uint32_t *) __attribute__((weak_import));
 // The swap lifecycle: native_legacy_ring holds the newest native_legacy_ring_cap events (allocated at start: a static array of this size no longer fits the kernel's data segment), {[0] microseconds since boot (64 bit), [1] event << 56 | slot + 1 << 48 |
 // swaps validated and not retired << 40 | GPU fences outstanding << 24 | the request's tag (24 bits)}. Events: 1 swap validated, 2 fence wait
@@ -275,7 +276,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             IOMemoryDescriptor *memory=surface?native_legacy_surface_descriptor(surface):nullptr;
             uint64_t physical=0;
             // Validation precedes prepare(). Only a retained direct slot owns wired pages.
-            for(const auto &wired:directSlots)if(wired.surface==surface && wired.memory==memory){physical=wired.physical;break;}
+            physical=slotAnchor(surface,memory);
             gpuTraceEvent(GpuTraceDisplay,requestOwner(request),traceId(request),event,uint64_t(uintptr_t(request)),uint64_t(uintptr_t(surface)),physical,
                           slot,shown.slot,armed.slot,validatedCount());
             if(surface && (event==1 || event==4))gpuTraceEvent(GpuTraceDisplaySurface,0,traceId(request),physical,native_legacy_surface_width(surface),
@@ -374,6 +375,51 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     uint32_t pendingFlush=0;
     bool multiLayer=false;
     DirectSlot directSlots[kDirectSlots]={};
+    // Validation can overlap slot replacement. Mirror only the immutable identity
+    // retained by each slot. Never cache a mutable UBWC pairing or layout here.
+    struct SlotAnchor {
+        const OSObject *surface;
+        const IOMemoryDescriptor *memory;
+        uint64_t physical;
+    };
+    SlotAnchor slotAnchors[kDirectSlots];
+    IOSimpleLock *anchorLock=nullptr;
+    void setSlotAnchor(unsigned k,const DirectSlot *slot) {
+        if(!anchorLock)return;
+        const IOInterruptState state=IOSimpleLockLockDisableInterrupt(anchorLock);
+        slotAnchors[k]=slot?SlotAnchor{slot->surface,slot->memory,slot->physical}:SlotAnchor{};
+        if(slot)for(auto &a:slotAnchors)
+            if(a.surface==slot->surface && a.memory==slot->memory)a.physical=slot->physical;
+        IOSimpleLockUnlockEnableInterrupt(anchorLock,state);
+    }
+    uint64_t slotAnchor(const OSObject *surface,const IOMemoryDescriptor *memory) const {
+        if(!anchorLock || !surface || !memory)return 0;
+        const IOInterruptState state=IOSimpleLockLockDisableInterrupt(anchorLock);
+        uint64_t physical=0;
+        for(const auto &a:slotAnchors)if(a.surface==surface && a.memory==memory) {
+            physical=a.physical;
+            break;
+        }
+        IOSimpleLockUnlockEnableInterrupt(anchorLock,state);
+        return physical;
+    }
+    bool validateUbwcLayer(OSObject *surface,IOMemoryDescriptor *memory,uint64_t stride,
+                           uint32_t format,uint32_t planes) const {
+        if(!directOn || !&native_marble_dpu_ubwc_mode || native_marble_dpu_ubwc_mode()<=0)return true;
+        uint64_t pa=slotAnchor(surface,memory);
+        if(!pa) {
+            if(memory->prepare()!=kIOReturnSuccess)return false;
+            IOByteCount length=0;
+            pa=memory->getPhysicalSegment(0,&length,kIOMemoryMapperNone);
+            memory->complete();
+            if(!pa || !length || (pa&4095u))return false;
+        }
+        MarbleUbwc::Layout layout{};
+        if(!native_marble_snapshot_ubwc(pa,nullptr,&layout))return true;
+        return nativeBgra(format,planes) &&
+            layout.fits(stride,memory->getLength(),native_legacy_surface_width(surface),
+                        native_legacy_surface_height(surface));
+    }
     IOMemoryMap *mdpMap=nullptr;
     volatile uint32_t *mdp=nullptr;
     uint64_t *directPages=nullptr;
@@ -381,6 +427,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     const OriginalLegacySwapRequest *latchRequest=nullptr;
     uint64_t latchRequestId=0;
     uint64_t latchStart=0,directClock=0;
+    uint64_t pendingStartCounter=0;
     bool latchSlow=false, paceIdle=false;
     uint64_t sampleStart=0, lastSwapTime=0;
     uint32_t sampleSubmits=0;
@@ -550,6 +597,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         directOn=true;
         unsigned wantMl=1;
         PE_parse_boot_argn("marble-multilayer",&wantMl,sizeof(wantMl));
+        if(!anchorLock)anchorLock=IOSimpleLockAlloc();
         multiLayer=(wantMl==1);
         if(multiLayer)mixer.capture(mdp);
         directScale=mode>=3 && &native_gop_direct_scale && &native_gop_direct_scale_supported;
@@ -561,7 +609,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     friend uint32_t native_legacy_console_handoff(void);
     friend void native_legacy_direct_resumed(void);
     bool submitDirect(DirectFrame frame, const OriginalLegacySwapRequest *request) {
+        if(armed.valid())return false;
+        // The IRQ enable and native_gop_direct_begin use the same scanout lock.
+        // Enable the interrupt before taking that lock, including background-only flips.
+        const bool trackEdge=frame.scene.active && gopHwVblank;
+        pendingStartCounter=0;
+        if(trackEdge)sheng_dpu_vblank_arm(true);
         if (!native_gop_direct_begin()) {
+            if(trackEdge && !vsyncWanted())sheng_dpu_vblank_arm(false);
             deferred = frame;
             hasBackendLayout=false;
             return true;
@@ -569,6 +624,12 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         const bool ready=frame.scene.active || !directScale || native_gop_direct_scale(frame.width,frame.height);
         if(ready) {
             publishFrame(1,frame);
+            latchStart=mach_absolute_time();
+            if(trackEdge && !sheng_dpu_vblank_faulted()) {
+                const uint64_t edge=sheng_dpu_vblank_last_abs();
+                if(edge && edge<=latchStart && latchStart-edge<=4*vsyncInterval)
+                    pendingStartCounter=native_marble_vblank_count();
+            }
             if(frame.scene.active)flipScene(frame.scene);
             else {
                 pendingFlush=directFlush|mixer.handoff(mdp);
@@ -578,20 +639,22 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             }
         }
         native_gop_direct_end();
-        if (!ready) return false;
+        if(!ready) {
+            if(trackEdge && !vsyncWanted())sheng_dpu_vblank_arm(false);
+            return false;
+        }
 
         deferred = {};
         armed = frame;
         latchRequest = request;
         latchRequestId = request ? traceId(request) : 0;
-        latchStart = mach_absolute_time();
         latchSlow = false;
         if (frame.slot >= 0) {
             ++native_legacy_direct[0];
             stat(9);
         }
-        if(gopHwVblank)sheng_dpu_vblank_arm(true);
-        if(gopVsyncPll && frame.slot>=0)armLatchTimer(true);
+        if(gopHwVblank && !trackEdge)sheng_dpu_vblank_arm(true);
+        if(gopVsyncPll && (frame.scene.active || frame.slot>=0))armLatchTimer(true);
         else latchTimer->setTimeoutUS(frame.slot < 0 ? 500 : latchDelayUs());
         return true;
     }
@@ -687,16 +750,18 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                stride*(uint64_t(src[1])+src[3])>UINT32_MAX ||
                !native_legacy_surface_bounds_bpp(src[0]+src[2],src[1]+src[3],half?8:4,stride,
                     native_legacy_surface_allocation(surf),mem->getLength()))return false;
+            if(!frame && !validateUbwcLayer(surf,mem,stride,fmt,planes))return false;
             if(frame) {
                 const int slot=directSlot(surf,mem);
                 if(slot<0)return false;
                 const DirectSlot &ds=directSlots[slot];
                 const bool ubwcModeOn=&native_marble_dpu_ubwc_mode && native_marble_dpu_ubwc_mode()>0;
                 if(ds.ubwcActive) {
-                    const bool pitchOk=ds.compDesc?(stride<=ds.ubwcPixPitch):(stride==ds.ubwcPixPitch);
-                    if(!ubwcModeOn || !nativeBgra(fmt,planes) || !pitchOk ||
-                       !MarbleUbwc::covers(ds.ubwcTotal,ds.ubwcPixOff,ds.ubwcPixPitch,ds.ubwcFlagPitch,
-                                           geom.sx+geom.sw,geom.sy+geom.sh))return false;
+                    const MarbleUbwc::Layout layout{ds.ubwcTotal,ds.ubwcPixOff,ds.ubwcPixPitch,
+                                                    ds.ubwcFlagPitch,ds.compDesc!=nullptr,false};
+                    if(!ubwcModeOn || !nativeBgra(fmt,planes) ||
+                       !layout.fits(stride,mem->getLength(),native_legacy_surface_width(surf),
+                                    native_legacy_surface_height(surf)))return false;
                 }
                 frame->scene.plane[l]={slot,uint32_t(stride),fmt,geom};
             }
@@ -902,57 +967,46 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             slot.iovaIsComp=false;
         }
     }
-    void refreshSlotUbwc(unsigned idx, DirectSlot &slot) {
-        const int mode=nativeBgra(native_legacy_surface_format(slot.surface),native_legacy_surface_planes(slot.surface)) &&
-            &native_marble_dpu_ubwc_mode?native_marble_dpu_ubwc_mode():0;
-        if(mode<=0 || !slot.physical) {
-            if(slot.compDesc){slot.compDesc->complete();OSSafeReleaseNULL(slot.compDesc);}
-            restoreSlotLinearMapping(idx,slot);
-            slot.compFirstPa=slot.compMidPa=slot.compLastPa=0;
-            slot.ubwcActive=false;slot.ubwcIova=0;
-            return;
-        }
-        // 1. Companion UBWC 4.0 surface (separate IOSurface paired via SET_METADATA "UBWC")
-        IOMemoryDescriptor *comp=nullptr;
-        uint32_t tot=0,poff=0,ppitch=0,fpitch=0;
+    bool refreshSlotUbwc(unsigned idx, DirectSlot &slot) {
+        const bool enabled=&native_marble_dpu_ubwc_mode && native_marble_dpu_ubwc_mode()>0;
+        MarbleUbwc::Layout layout{};
+        const bool compressed=enabled && native_marble_snapshot_ubwc(slot.physical,slot.compDesc,&layout);
         const uint32_t sw=uint32_t(native_legacy_surface_width(slot.surface));
         const uint32_t sh=uint32_t(native_legacy_surface_height(slot.surface));
-        if(&native_marble_retain_ubwc_companion &&
-           native_marble_retain_ubwc_companion(slot.physical,&comp,&tot,&poff,&ppitch,&fpitch) && comp) {
-            const uint64_t compLen=comp->getLength();
-            if(tot>compLen || !MarbleUbwc::covers(tot,poff,ppitch,fpitch,sw,sh)) {
+        const uint64_t stride=native_legacy_surface_stride(slot.surface);
+        if(compressed && (!nativeBgra(native_legacy_surface_format(slot.surface),native_legacy_surface_planes(slot.surface)) ||
+           !layout.fits(stride,slot.memory->getLength(),sw,sh)))return false;
+
+        if(compressed && layout.companion) {
+            if(layout.sameCompanion && slot.iovaIsComp && slot.ubwcActive && slot.ubwcIova &&
+               slot.ubwcTotal==layout.totalBytes && slot.ubwcPixOff==layout.pixelOffset &&
+               slot.ubwcPixPitch==layout.pixelPitch && slot.ubwcFlagPitch==layout.flagPitch)return true;
+            IOMemoryDescriptor *comp=nullptr;
+            if(!&native_marble_retain_ubwc_companion ||
+               !native_marble_retain_ubwc_companion(slot.physical,&comp,&layout.totalBytes,&layout.pixelOffset,
+                                                     &layout.pixelPitch,&layout.flagPitch) || !comp)return false;
+            uint32_t iova=0;
+            uint64_t first=0,mid=0,last=0;
+            if(layout.totalBytes>comp->getLength() || !layout.fits(stride,slot.memory->getLength(),sw,sh) ||
+               !mapMemoryIntoSlot(idx,comp,iova,&first,&mid,&last)) {
                 comp->complete();comp->release();
-            } else if(slot.compDesc==comp && slot.ubwcActive && slot.ubwcIova && slot.iovaIsComp &&
-                      slot.ubwcTotal==tot && slot.ubwcPixOff==poff &&
-                      slot.ubwcPixPitch==ppitch && slot.ubwcFlagPitch==fpitch) {
-                comp->complete();comp->release();
-                return;
-            } else {
-                uint32_t uIova=0;uint64_t c0=0,cm=0,cl=0;
-                if(mapMemoryIntoSlot(idx,comp,uIova,&c0,&cm,&cl)) {
-                    if(slot.compDesc){slot.compDesc->complete();OSSafeReleaseNULL(slot.compDesc);}
-                    slot.compDesc=comp;slot.ubwcIova=uIova;slot.iovaIsComp=true;
-                    slot.compFirstPa=c0;slot.compMidPa=cm;slot.compLastPa=cl;
-                    slot.ubwcTotal=tot;slot.ubwcPixOff=poff;slot.ubwcPixPitch=ppitch;slot.ubwcFlagPitch=fpitch;
-                    slot.ubwcActive=true;
-                    return;
-                }
-                comp->complete();comp->release();
+                return false;
             }
+            if(slot.compDesc){slot.compDesc->complete();OSSafeReleaseNULL(slot.compDesc);}
+            slot.compDesc=comp;slot.iovaIsComp=true;slot.ubwcIova=iova;
+            slot.compFirstPa=first;slot.compMidPa=mid;slot.compLastPa=last;
+        } else {
+            // Keep the old descriptor wired until the linear mapping is installed.
+            restoreSlotLinearMapping(idx,slot);
+            if(slot.iovaIsComp)return false;
+            if(slot.compDesc){slot.compDesc->complete();OSSafeReleaseNULL(slot.compDesc);}
+            slot.compFirstPa=slot.compMidPa=slot.compLastPa=0;
+            slot.ubwcIova=compressed?slot.iova:0;
         }
-        // 2. In-place UBWC 4.0 surface (SET_METADATA "UBW4")
-        if(slot.compDesc){slot.compDesc->complete();OSSafeReleaseNULL(slot.compDesc);}
-        slot.compFirstPa=slot.compMidPa=slot.compLastPa=0;
-        restoreSlotLinearMapping(idx,slot);
-        if(&native_marble_query_ubwc_surface &&
-           native_marble_query_ubwc_surface(slot.physical,&tot,&poff,&ppitch,&fpitch) &&
-           !slot.iovaIsComp && tot<=slot.memory->getLength() && MarbleUbwc::covers(tot,poff,ppitch,fpitch,sw,sh)) {
-            slot.ubwcIova=slot.iova;
-            slot.ubwcTotal=tot;slot.ubwcPixOff=poff;slot.ubwcPixPitch=ppitch;slot.ubwcFlagPitch=fpitch;
-            slot.ubwcActive=true;
-            return;
-        }
-        slot.ubwcActive=false;slot.ubwcIova=0;
+        slot.ubwcTotal=layout.totalBytes;slot.ubwcPixOff=layout.pixelOffset;
+        slot.ubwcPixPitch=layout.pixelPitch;slot.ubwcFlagPitch=layout.flagPitch;
+        slot.ubwcActive=compressed;
+        return true;
     }
     // Refresh only inactive mappings. A live surface can acquire a new UBWC companion.
     int directSlot(OSObject *surface,IOMemoryDescriptor *memory) {
@@ -961,7 +1015,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         for(unsigned k=0;k<kDirectSlots;++k)if(directSlots[k].surface==surface && directSlots[k].memory==memory){
             if(pinned(int(k)) && !incoming.scene.uses(int(k)))continue;
             directSlots[k].used=directClock;
-            if(!pinned(int(k)))refreshSlotUbwc(k,directSlots[k]);
+            if(!pinned(int(k)) && !refreshSlotUbwc(k,directSlots[k]))return -1;
             return directSlots[k].iovaIsComp && !directSlots[k].ubwcActive ? -1 : int(k);
         }
         for(unsigned k=0;k<kDirectSlots;++k) {
@@ -971,6 +1025,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         if(pick<0)return -1;
         DirectSlot &slot=directSlots[pick];
         if(slot.surface) {
+            setSlotAnchor(unsigned(pick),nullptr);
             __atomic_store_n(&native_legacy_direct_pas[pick],0ULL,__ATOMIC_RELEASE);
             if(slot.compDesc){slot.compDesc->complete();OSSafeReleaseNULL(slot.compDesc);}
             slot.memory->complete();OSSafeReleaseNULL(slot.memory);OSSafeReleaseNULL(slot.surface);
@@ -983,7 +1038,8 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         surface->retain();memory->retain();
         slot={surface,memory,nullptr,iova,0,directClock,p0,pm,pl,0,0,0,0,0,0,0,false,false};
         __atomic_store_n(&native_legacy_direct_pas[pick],p0,__ATOMIC_RELEASE);
-        refreshSlotUbwc(unsigned(pick),slot);
+        setSlotAnchor(unsigned(pick),&slot);
+        if(!refreshSlotUbwc(unsigned(pick),slot))return -1;
         native_legacy_direct[1]=native_legacy_direct[1]+1;
         return pick;
     }
@@ -1239,16 +1295,21 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             deferred = armed;
         } else {
             uint64_t ns=0;
-            absolutetime_to_nanoseconds(mach_absolute_time()-latchStart,&ns);
+            const uint64_t now=mach_absolute_time();
+            absolutetime_to_nanoseconds(now-latchStart,&ns);
+            // A fresh hardware edge confirms the frame boundary. A stale or
+            // faulted IRQ source leaves CTL_FLUSH as the hardware completion gate.
+            const uint64_t edge=gopHwVblank?sheng_dpu_vblank_last_abs():0;
+            const bool waitEdge=pendingStartCounter && edge && now>=edge && now-edge<=4*vsyncInterval &&
+                !sheng_dpu_vblank_faulted() && native_marble_vblank_count()==pendingStartCounter;
             const uint32_t pending=mdp[kCtlFlush/4]&pendingFlush;
             gpuTraceEvent(GpuTraceDisplayLatch,0,latchRequestId,pending,ns,shown.slot,armed.slot);
-            if (pending) {
+            if (pending || waitEdge) {
                 if(ns>=50000000ull && !latchSlow) {latchSlow=true;++native_legacy_direct[3];}
                 if(latchSlow)latchTimer->setTimeoutUS(8000);
                 else armLatchTimer(false);
                 return;
             }
-            const auto edge=gopHwVblank?sheng_dpu_vblank_last_abs():0;
             if(edge && edge>=latchStart){vsyncPllAnchor=edge;latchCoarseWake=false;}
             else native_latch::finishLatch(gopVsyncPll,false,latchSlow,mach_absolute_time(),vsyncPllAnchor,latchCoarseWake);
             shown = armed;
@@ -1262,6 +1323,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
         }
         releasePreviousFrame();
         const auto completed = armed;
+        pendingStartCounter=0;
         armed = {};
         const OriginalLegacySwapRequest *request=latchRequest;
         latchRequest=nullptr;
@@ -1518,14 +1580,23 @@ public:
         };
         if(loop)loop->runAction(action,this,&args);else finishGpuSwap(status);
     }
-    void free() override {stopFenceWake();stopVsync();if(logicalPM){PMstop();logicalPM=false;}primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();}
+    void free() override {
+        stopFenceWake();stopVsync();
+        if(anchorLock){IOSimpleLockFree(anchorLock);anchorLock=nullptr;}
+        if(logicalPM){PMstop();logicalPM=false;}
+        primary=false;OSSafeReleaseNULL(bootMapping);IOMobileFramebufferLegacy::free();
+    }
     void stop(IOService *provider) override {
         cancelFenceWait();discardIncoming();copyRequestId=0;
         stopFenceWake();
         stopVsync();
         transferred=false;for(auto &entry: validated)entry=nullptr;gpuRequest=nullptr;gpuRetired=false;
         directToBoot();latchRequest=nullptr;armed={};deferred={};
-        for(unsigned k=0;k<kDirectSlots;++k)__atomic_store_n(&native_legacy_direct_pas[k],0ULL,__ATOMIC_RELEASE);
+        pendingStartCounter=0;
+        for(unsigned k=0;k<kDirectSlots;++k) {
+            setSlotAnchor(k,nullptr);
+            __atomic_store_n(&native_legacy_direct_pas[k],0ULL,__ATOMIC_RELEASE);
+        }
         if(gDirectDisplay==this) {
             shown={};
             releasePreviousFrame();

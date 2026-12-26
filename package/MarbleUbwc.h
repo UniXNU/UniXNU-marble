@@ -42,4 +42,15 @@ inline bool covers(uint32_t bytes, uint32_t offset, uint32_t pitch, uint32_t fla
     return uint64_t(flags)*(((height+3u)/4u+15u)&~15u) <= offset &&
            uint64_t(pitch)*((height+15u)&~15u) <= bytes-offset;
 }
+
+// One registry snapshot. The companion allocation is validated at registration.
+struct Layout {
+    uint32_t totalBytes, pixelOffset, pixelPitch, flagPitch;
+    bool companion, sameCompanion;
+    bool fits(uint64_t stride, uint64_t linearBytes, uint32_t width, uint32_t height) const {
+        if (companion ? stride > pixelPitch : (stride != pixelPitch || totalBytes > linearBytes))
+            return false;
+        return covers(totalBytes, pixelOffset, pixelPitch, flagPitch, width, height);
+    }
+};
 }

@@ -42,7 +42,7 @@ git fetch --no-tags upstream
 | `system/os`、`system/cryptex` | 指向挂载卷根目录的链接 |
 | `system/libraries.json`、`system/dyld-pins.json` | 系统 Metal 库索引与动态链接缓存数据 |
 | `runtime/` | 配套的 `runtime.gpuaddon`、`owner.trustcache`、`report.json` |
-| `mesa-source`、`mesa-build`、`nm_air_precompile` | Mesa 源码、编译库与主机着色器编译器 |
+| `mesa-source`、`mesa-build`、`mesa-host` | Mesa 源码、设备编译库与主机编译库 |
 | `firmware/` | `uefi/` 内的引导程序、`adsp2.mbn` 和 `slpi2.mbn` |
 | `board.json`、`identity.adt` | 安装数据与本机身份 |
 
@@ -79,15 +79,15 @@ fastboot -s "$serial" reboot
 
 ### 图形驱动
 
-[fuxi](https://github.com/UniXNU/UniXNU-fuxi/tree/e328da9) 的设备依赖为 Adreno740 `7bc4d61`、GopFramebuffer `06b3fbf`、QcomDsiDcsDisplay `8e6c3ca` 与 NativeMetal `349bfcf`。marble 使用 SM7475 的 VIG0 至 VIG3、LM0、视频模式 VBlank 和 32 MiB 映射槽。四层合成支持 BGRA、UBWC4 BGRA、l10r 与 RGhA。视频 YUV 转换交给 Metal。
+显示合成采用 [GopFramebuffer 94af491](https://github.com/UniXNU/GopFramebuffer/commit/94af491) 的图层校验与帧同步逻辑。SM7475 使用 VIG0 至 VIG3、LM0、视频模式垂直同步中断和十二个 32 MiB 映射槽。四层合成支持 BGRA、UBWC4 BGRA、l10r 与 RGhA。视频 YUV 转换交给 Metal。
 
-显示驱动按图层处理局部提交，使用双队列完成信号和十二个映射槽管理帧生命周期。横屏继续沿用 QuartzCore 的着色器旋转路径（`MarblePhoneUI.m`）。AIR 预编译包命中时跳过可写目录探测，运行时缓存使用 backboardd 或应用容器目录。
+图层提交时复用物理地址，读取压缩布局，检查行跨度和分配长度。画面切换由硬件中断计数和 CTL_FLUSH 确认。NativeMetal 旋转写入时通过 UBW0 清理旧配对，局部绘制继承原画面。着色器编译和渲染管线使用持久缓存。主机预编译器与设备驱动共享 AIR 源码和第 13 版缓存格式，系统着色器包随编译器版本重建。
 
 ## 维护
 
 系统升级时替换系统清单、对应磁盘与挂载卷、系统库索引、动态链接缓存数据和运行资源。内核 ABI 变化时同步设备 SDK、预链接符号、补丁与音频绑定。共享源码位于 `shared/source` 与 `shared/sources`。板级适配位于 `package`、`hal`、`dts` 和 `patches`。组件来源见 [source_origins.json](source_origins.json)，蜂窝代码来源见 [UPSTREAM.json](package/xigua/UPSTREAM.json)。
 
-开发记录采用 Git 主线。本版配套 [NativeMetal c311544](https://github.com/FoXLinne/NativeMetal/commit/c311544)，镜像中的 `gpu-build.json` 记录驱动版本。
+开发记录采用 Git 主线。本版配套 [NativeMetal fdc726f](https://github.com/FoXLinne/NativeMetal/commit/fdc726f)，镜像中的 `gpu-build.json` 记录驱动版本。
 
 ```sh
 git -C work/UniXNU-marble log --first-parent --oneline

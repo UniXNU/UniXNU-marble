@@ -160,7 +160,12 @@ def link(families=('marble-gpu', 'marble-boot'), core=None):
     # Give ld the arm64e.kernel subtype before it opens the archives.
     subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64e', '-mkernel', '-xc',
                     '-c', '/dev/null', '-o', OUT/'abi.o'], check=True)
+    # An explicit section keeps the display ABI adapter independent of linker padding.
+    swap_space = OUT/'swap_end.reserved'
+    swap_space.write_bytes(bytes(256))
     subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', *flags, OUT/'abi.o',
+                    '-Wl,-sectcreate,__TEXT_EXEC,__swap_end,' + str(swap_space),
+                    '-Wl,-sectalign,__TEXT_EXEC,__swap_end,10',
                     '-Wl,-force_load,' + str(core or saved('a')),
                     *shlex.split(archives), '-o', OUT/'kernel.unstripped'], cwd=TREE, check=True)
     subprocess.run(['xcrun', 'strip', '-S', OUT/'kernel.unstripped', '-o', OUT/'kernel.native.macho'], check=True)

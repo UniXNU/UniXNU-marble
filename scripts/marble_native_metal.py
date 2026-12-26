@@ -108,6 +108,64 @@ def build_rust_ffi(out_dir: Path) -> Path:
     return pac_a
 
 
+def air_flags(mesa_build: Path) -> list[str]:
+    air_dir = NM_REPO / 'cpp/air-to-nir'
+    return [
+        '-DHAVE_FUNC_ATTRIBUTE_PACKED=1',
+        '-DNM_AIR_HAS_MESA=1',
+        '-DNDEBUG',
+        f'-I{NM_REPO / "schema/include"}',
+        f'-I{air_dir / "include"}',
+        '-isystem', str(MESA_SRC / 'include'),
+        '-isystem', str(MESA_SRC / 'src'),
+        '-isystem', str(MESA_SRC / 'src/compiler'),
+        '-isystem', str(MESA_SRC / 'src/compiler/nir'),
+        '-isystem', str(MESA_SRC / 'src/freedreno'),
+        '-isystem', str(MESA_SRC / 'src/freedreno/common'),
+        '-isystem', str(MESA_SRC / 'src/freedreno/ir3'),
+        '-isystem', str(mesa_build / 'src'),
+        '-isystem', str(mesa_build / 'src/compiler'),
+        '-isystem', str(mesa_build / 'src/compiler/nir'),
+        '-isystem', str(mesa_build / 'src/freedreno/ir3'),
+        '-isystem', str(mesa_build / 'src/freedreno/isa'),
+    ]
+
+
+def build_air_precompiler(out_dir: Path) -> Path:
+    """Compile host and device AIR from the same compiler sources and cache ABI."""
+    mesa = INPUTS / 'mesa-host'
+    if not mesa.is_dir():
+        return INPUTS / 'nm_air_precompile'
+    out_dir.mkdir(parents=True, exist_ok=True)
+    air = NM_REPO / 'cpp/air-to-nir'
+    sources = [air / 'src' / name for name in AIR_SOURCES] + [air / 'tools/nm_air_precompile.cpp']
+    libs = [mesa / rel for rel in MESA_LIBS]
+    flags = ['xcrun', '--sdk', 'macosx', 'clang++', '-std=c++20', '-O2', *air_flags(mesa)]
+    key = hashlib.sha256(repr(flags).encode())
+    for f in [Path(__file__), *sources, *sorted((air / 'src').glob('*.inc')),
+              *sorted((air / 'src').glob('*.hpp')), *sorted((air / 'include/air_to_nir').glob('*.h*')),
+              *libs]:
+        key.update(f.name.encode())
+        key.update(sha(f).encode())
+    binary = out_dir / 'nm_air_precompile'
+    stamp = binary.with_suffix('.sources')
+    if binary.is_file() and stamp.is_file() and stamp.read_text() == key.hexdigest():
+        return binary
+
+    def compile_one(src):
+        obj = out_dir / (src.stem + '.o')
+        run([*flags, '-c', src, '-o', obj])
+        return obj
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        objects = list(pool.map(compile_one, sources))
+    tmp = binary.with_suffix('.tmp')
+    run(['xcrun', '--sdk', 'macosx', 'clang++', *objects, *libs, '-lz', '-o', tmp])
+    tmp.replace(binary)
+    stamp.write_text(key.hexdigest())
+    return binary
+
+
 def compile_cpp_objects(out_dir: Path, sdk: str) -> list[Path]:
     obj_dir = out_dir / 'obj'
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -126,25 +184,7 @@ def compile_cpp_objects(out_dir: Path, sdk: str) -> list[Path]:
         f'-I{pm4_dir / "include"}',
         f'-I{pm4_dir / "third_party/mesa-registers/generated"}',
     ]
-    air_inc = [
-        '-DHAVE_FUNC_ATTRIBUTE_PACKED=1',
-        '-DNM_AIR_HAS_MESA=1',
-        '-DNDEBUG',
-        f'-I{NM_REPO / "schema/include"}',
-        f'-I{air_dir / "include"}',
-        '-isystem', str(MESA_SRC / 'include'),
-        '-isystem', str(MESA_SRC / 'src'),
-        '-isystem', str(MESA_SRC / 'src/compiler'),
-        '-isystem', str(MESA_SRC / 'src/compiler/nir'),
-        '-isystem', str(MESA_SRC / 'src/freedreno'),
-        '-isystem', str(MESA_SRC / 'src/freedreno/common'),
-        '-isystem', str(MESA_SRC / 'src/freedreno/ir3'),
-        '-isystem', str(MESA_BLD / 'src'),
-        '-isystem', str(MESA_BLD / 'src/compiler'),
-        '-isystem', str(MESA_BLD / 'src/compiler/nir'),
-        '-isystem', str(MESA_BLD / 'src/freedreno/ir3'),
-        '-isystem', str(MESA_BLD / 'src/freedreno/isa'),
-    ]
+    air_inc = air_flags(MESA_BLD)
 
     tasks = []
     # RustPacBoundary.c

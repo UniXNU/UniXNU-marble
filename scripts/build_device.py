@@ -117,8 +117,11 @@ def finish_kernel(fileset):
     from kc_image import Image
     collection = Image(fileset.read_bytes())
     kernel = Image(collection.data, collection.entries['com.apple.kernel'][1])
-    text = next(seg for seg in kernel.segments if seg['name']=='__TEXT_EXEC')
-    swap.STUB_VA = text['va'] + text['filesize'] - 256
+    stub = next(section for section in kernel.sections
+                if section['segment'] == '__TEXT_EXEC' and section['name'] == '__swap_end')
+    swap.STUB_VA = stub['va']
+    if swap.STUB_VA % 4 or len(swap._emit_stub()) > stub['size']:
+        raise ValueError('Invalid SwapEnd adapter reservation')
     meta = json.loads(fileset.with_suffix('.json').read_text())
     meta['swap_end'] = swap.patch_swap_end(fileset)
     meta['dyld_pins'] = dict(skipped=True, reason='XNU_NATIVE_CS_HASH_CACHE=0')
@@ -280,7 +283,7 @@ def resign_addon_binaries(files, info, pagesize):
     return retired, added
 
 
-def runtime_build():
+def runtime_build(compiler):
     from prepare_phone_resources import unpack_addon
     from marble_native_metal import NM_REPO, build_plugin, pack_addon, sign_binary
     runtime.mkdir(parents=True, exist_ok=True)
@@ -323,7 +326,7 @@ def runtime_build():
     seed = runtime/'air-cache-system.nmpack'
     seed_report = json.loads(seed.with_suffix('.json').read_text())
     if (seed_report.get('native_msaa') is not False or seed_report['build'] != SYSTEM['build'] or digest(seed) != seed_report['sha256'] or
-            seed_report['compiler'] != digest(INPUTS/'nm_air_precompile')):
+            seed_report['compiler'] != digest(compiler)):
         raise ValueError('System shader cache mismatch')
     shutil.copyfile(seed, nm_bundle/'air-cache.nmpack')
     info['seed_sha256'] = digest(nm_bundle/'air-cache.nmpack')
@@ -398,9 +401,11 @@ def pack():
 def build():
     from prepare_shaders import prepare
     runtime.mkdir(parents=True, exist_ok=True)
-    prepare(runtime)
+    from marble_native_metal import build_air_precompiler
+    compiler = build_air_precompiler(BUILD/'metal-host')
+    prepare(runtime, compiler)
     kernel_build()
-    runtime_build()
+    runtime_build(compiler)
     pack()
 
 

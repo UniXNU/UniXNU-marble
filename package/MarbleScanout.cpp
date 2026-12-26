@@ -807,6 +807,7 @@ extern "C" void native_marble_clear_ubwc_surface(uint64_t iosPa) {
 extern "C" bool native_marble_note_ubwc_companion(uint64_t iosPa, IOMemoryDescriptor *compDesc,
     uint32_t totalBytes, uint32_t pixelOffset, uint32_t pixelPitch, uint32_t flagPitch) {
     if (!iosPa || (iosPa & 4095u) || !compDesc ||
+        totalBytes > compDesc->getLength() || compDesc->getLength() > kDpuSlotBytes ||
         !marbleUbwcCovers(totalBytes, pixelOffset, pixelPitch, flagPitch)) return false;
     IOLock *l = ensureMarbleUbwcLock();
     if (!l) return false;
@@ -891,25 +892,35 @@ extern "C" void native_marble_clear_ubwc_by_anchor(uint64_t iosPa) {
     }
 }
 
-extern "C" bool native_marble_query_ubwc_surface(uint64_t iosPa, uint32_t *outTotalBytes,
-    uint32_t *outPixelOffset, uint32_t *outPixelPitch, uint32_t *outFlagPitch) {
-    if (!iosPa) return false;
+// Look up the live pairing and all layout fields under one lock. A retained slot
+// can reuse its mapping without another descriptor prepare/complete cycle.
+extern "C" bool native_marble_snapshot_ubwc(uint64_t iosPa, const IOMemoryDescriptor *retained,
+                                             MarbleUbwc::Layout *layout) {
+    if (!iosPa || !layout) return false;
     IOLock *l = __atomic_load_n(&gMarbleUbwcLock, __ATOMIC_ACQUIRE);
     if (!l) return false;
     bool found = false;
     IOLockLock(l);
     for (const auto &e : gMarbleUbwc) {
-        if (e.physical == iosPa) {
-            if (outTotalBytes) *outTotalBytes = e.totalBytes;
-            if (outPixelOffset) *outPixelOffset = e.pixelOffset;
-            if (outPixelPitch) *outPixelPitch = e.pixelPitch;
-            if (outFlagPitch) *outFlagPitch = e.flagPitch;
-            found = true;
-            break;
-        }
+        if (e.physical != iosPa) continue;
+        *layout = {e.totalBytes, e.pixelOffset, e.pixelPitch, e.flagPitch,
+                   e.compDesc != nullptr, e.compDesc && e.compDesc == retained};
+        found = true;
+        break;
     }
     IOLockUnlock(l);
     return found;
+}
+
+extern "C" bool native_marble_query_ubwc_surface(uint64_t iosPa, uint32_t *outTotalBytes,
+    uint32_t *outPixelOffset, uint32_t *outPixelPitch, uint32_t *outFlagPitch) {
+    MarbleUbwc::Layout layout{};
+    if (!native_marble_snapshot_ubwc(iosPa, nullptr, &layout)) return false;
+    if (outTotalBytes) *outTotalBytes = layout.totalBytes;
+    if (outPixelOffset) *outPixelOffset = layout.pixelOffset;
+    if (outPixelPitch) *outPixelPitch = layout.pixelPitch;
+    if (outFlagPitch) *outFlagPitch = layout.flagPitch;
+    return true;
 }
 
 extern "C" bool native_marble_retain_ubwc_companion(uint64_t iosPa, IOMemoryDescriptor **outCompDesc,

@@ -196,7 +196,8 @@ struct FetchLayout {
                 return false;
             const auto &a = video[i], &b = o.video[i];
             if (a.enabled() != b.enabled() ||
-                (a.enabled() && (a.yPitch != b.yPitch || a.uvPitch != b.uvPitch ||
+                (a.enabled() && (a.yBase != b.yBase || a.uvBase != b.uvBase ||
+                                 a.yPitch != b.yPitch || a.uvPitch != b.uvPitch ||
                                  a.matrix != b.matrix || a.tenBit != b.tenBit ||
                                  a.fullRange != b.fullRange || a.transfer != b.transfer)))
                 return false;
