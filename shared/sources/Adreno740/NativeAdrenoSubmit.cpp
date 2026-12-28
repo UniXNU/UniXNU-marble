@@ -1596,6 +1596,7 @@ IOReturn NativeAdrenoSubmit::finishRetireCompleted(const RetireBatch &batch)
     }
     return result;
 }
+extern "C" {volatile uint32_t native_adreno_render_progress[6];}
 bool NativeAdrenoSubmit::madeProgress()
 {
     if(progress_retries_>=3)return false;
@@ -1648,8 +1649,31 @@ IOReturn NativeAdrenoSubmit::hangCheck(bool *hung)
     NativeAdrenoRing *const r=ringOfFence(last)?ringOfFence(last):ring(0);
     uint32_t fence=0;
     if(r->observeFence(last,nullptr,0,&fence)==NativeAdrenoRingFencePoisoned)return poison();
-    if(fence!=hang_fence_) {hang_fence_=fence;progress_retries_=0;return kIOReturnSuccess;}
-    if(fence>=last || madeProgress())return kIOReturnSuccess;
+    if(fence>=last) {hang_fence_=fence;progress_retries_=0;pixel_samples_=0;return kIOReturnSuccess;}
+    // A fullscreen fragment shader may outlive the CP retry budget. Once the
+    // IB has been fetched, its pointers can stand still while RB retires pixels.
+    // Only credit work on the executing ring. Stranded queues are checked above.
+    const uint32_t pixels=r->renderedPixels(),delta=pixels-last_pixels_;
+    const bool io_pixels=r->hasRenderedPixels();
+    last_pixels_=pixels;
+    native_adreno_render_progress[0]=fence;
+    native_adreno_render_progress[1]=pixels;
+    native_adreno_render_progress[2]=delta;
+    if(fence!=hang_fence_ || (io_pixels && !pixel_samples_)) {
+        hang_fence_=fence;progress_retries_=0;pixel_samples_=1;
+        return kIOReturnSuccess;
+    }
+    const bool running=!preemption() || (!preempt_.inFlight() && ring(preempt_.loaded())==r);
+    if(madeProgress())return kIOReturnSuccess;
+    // Bound even a looping draw that keeps producing pixels. A reset of
+    // the hardware counter must not look like forward progress.
+    if(running && delta && delta<0x80000000u && pixel_samples_<=6) {
+        ++pixel_samples_;
+        ++native_adreno_render_progress[3];
+        native_adreno_render_progress[4]=fence;
+        native_adreno_render_progress[5]=delta;
+        return kIOReturnSuccess;
+    }
     progress_retries_=0;++stats_.hangs;*hung=true;
     /* Where the CP stopped, before the restart clears it. */
     native_adreno_stall_hang=0;
@@ -1725,7 +1749,7 @@ IOReturn NativeAdrenoSubmit::recover(NativeAdrenoRestart restart,void *cookie,co
     IOReturn status=restart(cookie,ring(0),completed);
     out->status=status;
     if(status) {native_adreno_recover_trace[0]=2;native_adreno_recover_trace[1]=uint32_t(status);return poison();}
-    poisoned_=false;hang_fence_=hung;progress_retries_=0;
+    poisoned_=false;hang_fence_=hung;progress_retries_=0;pixel_samples_=0;
     if(guilty) {status=release(*guilty);if(status) {native_adreno_recover_trace[0]=9;native_adreno_recover_trace[1]=uint32_t(status);return status;}}
     /* The GPU is idle after the restart's CP init: the CPU installs the kernel table, and each replayed job switches to its own. */
     if(table_mode_) {

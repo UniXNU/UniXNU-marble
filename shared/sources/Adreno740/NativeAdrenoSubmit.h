@@ -137,6 +137,7 @@ private:
     /* msm hangcheck state: the fence seen at the last check, the progress retries spent on it and the CP state then (a6xx_progress),
      * with the BV thread's (NativeAdrenoRing::bvProgressState): a visibility pass that BR waits for is progress too. */
     uint32_t hang_fence_=0,progress_retries_=0,last_cp_[6]{},last_bv_[5]{};
+    uint32_t last_pixels_=0,pixel_samples_=0;
     bool madeProgress();
     NativeAdrenoVm *vm_=nullptr;   /* the default VM: the kernel's table, installed at bring-up */
     /* Page table switching between processes: mode 0 none (one table for everything), 1 the CPU writes TTBR0 while the GPU is idle,

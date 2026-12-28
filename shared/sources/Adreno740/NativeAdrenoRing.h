@@ -27,6 +27,7 @@ struct NativeAdrenoRingIo {
      * ready); with clear set, also clears it. Without it, WPTR writes are not checked. */
     void *fence_cookie;
     int (*fence_status)(void *,int clear,uint32_t *status);
+    uint32_t (*renderedPixels)(void *) = nullptr;
 };
 struct NativeAdrenoRingCache {
     void *cookie;
@@ -191,6 +192,8 @@ public:
     IOReturn idle(const NativeAdrenoRingClock *,uint32_t timeout_us);
     /* a6xx_progress's CP state: IB1 base (lo, hi), IB2 base (lo, hi), IB1 remaining and IB2 remaining dwords, each remaining count plus
      * what the ROQ fetched but the SQE has not consumed (CP_ROQ_AVAIL_IB1/IB2 bits 31:16). */
+    bool hasRenderedPixels() const { return io_.renderedPixels!=nullptr; }
+    uint32_t renderedPixels() const { return io_.renderedPixels ? io_.renderedPixels(io_.cookie) : 0; }
     IOReturn progressState(uint32_t out[6]);
     /* The same for the BV thread (the visibility pass of concurrent binning, which a6xx_progress does not read): CP_BV_RB_RPTR,
      * CP_BV_IB1_BASE low, CP_BV_IB2_BASE low, and the IB1 and IB2 dwords left, each plus what the BV ROQ fetched but has not consumed

@@ -323,6 +323,8 @@ class CommandProcessor {
         write64(GEN7_UCHE_WRITE_THRU_BASE_LO, 0x1fffffffff000ULL);
         // gen7_4_0 does not program a UCHE GMEM range (uche_gmem_alignment is zero).
         write(GEN7_UCHE_CACHE_WAYS, 0x800000);
+        // RB7 is reserved for hangcheck. Count completed fragments, never busy cycles.
+        write(GEN7_RB_PERFCTR_RB_SEL_7, 29); // Mesa A7XX_PERF_RB_3D_PIXELS
         write(GEN7_RBBM_PERFCTR_CNTL, 1);
         write(0x507,0); // RBBM_ALWAYS_COUNT: core cycles beside the 19.2 MHz CP counter.
         write(GEN7_RBBM_INTERFACE_HANG_INT_CNTL, 0x40cfffff);
@@ -358,7 +360,10 @@ class CommandProcessor {
         for (const auto &entry : MarbleHwcg) write(entry[0], entry[1]);
         write(GEN7_RBBM_CLOCK_CNTL, 0x8aa8aa82);
         native_marble_gpu_checkpoint(MarbleGpuCpRing);
-        const NativeAdrenoRingIo io{this, writeRegister, readRegister, barrier};
+        const NativeAdrenoRingIo io{this, writeRegister, readRegister, barrier, nullptr, nullptr,
+            [](void *cookie) -> uint32_t {
+                return static_cast<CommandProcessor *>(cookie)->read(GEN7_RBBM_PERFCTR_RB_7_LO);
+            }};
         const NativeAdrenoRingCache cache{this, publish, acquire};
         ring.setTableUpdateWords(3);
         IOReturn status = restarting ? ring.restart(completed) :
@@ -459,17 +464,25 @@ class CommandProcessor {
         native_adreno_cp_aperture[1] = uint32_t(opened.status);
     }
     static bool dramPage(uint64_t pa, uint32_t *out) {
-        const vm_offset_t page = ml_io_map_unmappable(vm_offset_t(pa), 0x1000, 0x7 /* VM_WIMG_IO */);
+        // GPU tables have 4 KiB pages. Map and release the full host page.
+        const vm_size_t bytes = PAGE_SIZE;
+        const vm_offset_t offset = pa & (bytes - 1);
+        if ((pa & 0xfff) || offset + 0x1000 > bytes) return false;
+        const vm_offset_t page = ml_io_map_unmappable(pa - offset, bytes, 0x7 /* VM_WIMG_IO */);
         if (!page) return false;
-        for (unsigned i = 0; i < 1024; ++i) out[i] = reinterpret_cast<const volatile uint32_t *>(page)[i];
-        ml_io_unmap(page, 0x1000);
+        const volatile uint32_t *src = reinterpret_cast<const volatile uint32_t *>(page + offset);
+        for (unsigned i = 0; i < 1024; ++i) out[i] = src[i];
+        ml_io_unmap(page, bytes);
         return true;
     }
     static int dramWord(uint64_t physical, uint32_t *out) {
-        const vm_offset_t page=ml_io_map_unmappable(vm_offset_t(physical&~0xfffULL),0x1000,0x7);
+        const vm_size_t bytes = PAGE_SIZE;
+        const vm_offset_t offset = physical & (bytes - 1);
+        if (physical & 3) return -1;
+        const vm_offset_t page = ml_io_map_unmappable(physical - offset, bytes, 0x7);
         if (!page) return -1;
-        *out=reinterpret_cast<const volatile uint32_t *>(page)[(physical&0xfff)/4];
-        ml_io_unmap(page,0x1000);
+        *out = *reinterpret_cast<const volatile uint32_t *>(page + offset);
+        ml_io_unmap(page, bytes);
         return 0;
     }
     bool gpuCopyPage(uint64_t src, uint64_t dst) {
