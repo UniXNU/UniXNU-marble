@@ -112,7 +112,7 @@ class RootUI:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['tap', 'swipe', 'longpress', 'home', 'switcher', 'screen', 'manual-lock'])
+    parser.add_argument('command', choices=['tap', 'swipe', 'longpress', 'home', 'switcher', 'screen', 'manual-lock', 'side-button'])
     parser.add_argument('--x', type=int)
     parser.add_argument('--y', type=int)
     parser.add_argument('--to-x', type=int)
@@ -135,8 +135,10 @@ def main():
                 if bundled.is_dir():
                     prelink_tools = bundled
             print(json.dumps(ui.screenshot(args.kernel.resolve(), args.output.resolve(), prelink_tools)))
-        elif args.command == 'manual-lock':
-            ui.input(5, 1, 1)
+        elif args.command in ('manual-lock', 'side-button'):
+            # A SpringBoard lock simulation does not promote a retained
+            # background wake. Only the HID side key is a user wake source.
+            ui.input(5, 2 if args.command == 'side-button' else 1, 1)
             ui.wait_idle()
         elif args.command in ('home', 'switcher'):
             ui.swipe(540, 2385, 540, 1400, 400, args.hold_ms if args.command == 'switcher' else 0)
