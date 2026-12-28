@@ -218,11 +218,10 @@ constexpr uint32_t kMarbleUfsIrq = 265 + 32;
 static bool gIrqMode = false;
 static uint32_t gWaitMode = kUfsWaitSpin;
 static uint64_t gSpinTicks = 0;
-static uint32_t gSpinTicksUs = ~0U;
 static volatile uint32_t gActiveSlotsConfig = 1;
 static volatile uint32_t gListMode = 0;
 static volatile uint64_t gIrqs = 0, gIrqSleeps = 0, gIrqWakes = 0, gIrqWakeTicks = 0,
-                         gIrqWakeMaxTicks = 0, gIrqTimeouts = 0;
+                         gIrqWakeMaxTicks = 0, gIrqTimeouts = 0, gIrqStillBusy = 0;
 static volatile uint64_t gWaitPauses = 0, gWaitPauseTicks = 0, gWaitYields = 0;
 static volatile uint64_t gWaitRange[kUfsWaitRanges] = {};
 struct alignas(64) UfsSlotSpin { volatile uint64_t pauses, ticks; };
@@ -236,11 +235,6 @@ static bool hostInterruptMode(void) { return __atomic_load_n(&gIrqMode, __ATOMIC
 
 static void hostWaitCompletion(unsigned slot, uint32_t seen, uint64_t started) {
   if (gSlotCount > 1 && slot == gSlotCount - 1) { IODelay(2); return; }
-  const uint32_t spinUs = *static_cast<volatile uint32_t *>(&gSpinUs);
-  if (spinUs != gSpinTicksUs) {
-    nanoseconds_to_absolutetime(uint64_t(spinUs) * 1000, &gSpinTicks);
-    gSpinTicksUs = spinUs;
-  }
   const uint64_t now = mach_absolute_time();
   const bool canBlock = preemption_enabled();
   const bool preemptPending = canBlock && (*ast_pending() & AST_PREEMPTION) != 0;
@@ -265,14 +259,22 @@ static void hostWaitCompletion(unsigned slot, uint32_t seen, uint64_t started) {
   __atomic_store_n(&gSlotDoneAt[slot], 0, __ATOMIC_RELAXED);
   // 5 ms safety timeout avoids spurious wakeups on 1-4 ms sync/GC commands while preserving fallback.
   assert_wait_timeout(reinterpret_cast<event_t>(uintptr_t(&gSlotGen[slot])), THREAD_UNINT, 5000, NSEC_PER_USEC);
-  if (hostCompletionCount(slot) != seen) {
+  // The GIC can come online between dispatch and completion. A UTRD
+  // submitted in polling mode never requested an interrupt. Also recheck
+  // the doorbell after arming the wait to close the completion race.
+  if (hostCompletionCount(slot) != seen ||
+      !(read32(gHost.hc, 0x58) & gSlotGeom[slot].bit) ||
+      !(gSlotGeom[slot].utrd[3] & 1U)) {
     clear_wait(current_thread(), THREAD_AWAKENED);
     return;
   }
   __atomic_fetch_add(&gIrqSleeps, 1, __ATOMIC_RELAXED);
   thread_block(THREAD_CONTINUE_NULL);
   if (hostCompletionCount(slot) == seen) {
-    __atomic_fetch_add(&gIrqTimeouts, 1, __ATOMIC_RELAXED);
+    // A wait interval can expire while the controller owns the request.
+    // Count these separately from completed requests with no wakeup.
+    auto *counter = (read32(gHost.hc, 0x58) & gSlotGeom[slot].bit) ? &gIrqStillBusy : &gIrqTimeouts;
+    __atomic_fetch_add(counter, 1, __ATOMIC_RELAXED);
     return;
   }
   const uint64_t done = __atomic_load_n(&gSlotDoneAt[slot], __ATOMIC_RELAXED);
@@ -348,6 +350,7 @@ static void hostEnableInterrupt(void) {
   uint32_t mode = kUfsWaitSpin, spinUs = 0;
   if (PE_parse_boot_argn("native-ufs-wait", &mode, sizeof(mode)) && mode <= kUfsWaitSleep) gWaitMode = mode;
   if (PE_parse_boot_argn("native-ufs-spin-us", &spinUs, sizeof(spinUs))) gSpinUs = spinUs;
+  nanoseconds_to_absolutetime(uint64_t(gSpinUs) * 1000, &gSpinTicks);
   registerUfsInterrupt(nullptr, nullptr);
 }
 
@@ -1127,7 +1130,7 @@ extern "C" void marble_ufs_stats_text(char *out, size_t size) {
   snprintf(out, size,
            "UFS slots=%u list=%u irq=%u ahit=%x coh=%u/%d direct=%llu staged=%llu busy=%llu peak=%u slotw=%llu "
            "pauses=%llu/%lluus spins=%llu/%lluus yields=%llu done=%llu/%llu/%llu/%llu/%llu "
-           "irqs=%llu sleeps=%llu wakes=%llu/%lluus max=%lluus timeouts=%llu "
+           "irqs=%llu sleeps=%llu wakes=%llu/%lluus max=%lluus timeouts=%llu pending=%llu "
            "store=r%llu/%llums,w%llu/%llums,s%llu/%llums long=%c/%u/%lluus "
            "win=%llu/%lluM/%llums winw=%llu/%llums old=%llu/%x/%u poison=%u/%x/%x",
            gActiveSlotsConfig, gListMode, hostInterruptMode() ? 1U : 0U, gAhitConfigured,
@@ -1138,7 +1141,7 @@ extern "C" void marble_ufs_stats_text(char *out, size_t size) {
            static_cast<unsigned long long>(spins), us(spinTicks), load(gWaitYields),
            load(gWaitRange[0]), load(gWaitRange[1]), load(gWaitRange[2]), load(gWaitRange[3]), load(gWaitRange[4]),
            load(gIrqs), load(gIrqSleeps), load(gIrqWakes), us(load(gIrqWakeTicks)),
-           us(load(gIrqWakeMaxTicks)), load(gIrqTimeouts),
+           us(load(gIrqWakeMaxTicks)), load(gIrqTimeouts), load(gIrqStillBusy),
            load(gStoreRdOps), us(load(gStoreRdTicks)) / 1000,
            load(gStoreWrOps), us(load(gStoreWrTicks)) / 1000,
            load(gStoreSyncOps), us(load(gStoreSyncTicks)) / 1000,
