@@ -3,6 +3,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 NSDictionary *PackageInfo(NSURL *);
+BOOL PackageHasEndRecord(NSURL *);
 void InstallPackage(NSURL *, NSString *, void (^)(NSString *));
 
 @interface Installer : UIViewController <UIDocumentPickerDelegate>
@@ -126,6 +127,10 @@ void InstallPackage(NSURL *, NSString *, void (^)(NSString *));
             if (coordError) error = coordError;
         }
         if (scoped) [url stopAccessingSecurityScopedResource];
+        if (!error && !PackageHasEndRecord(copy)) {
+            error = [NSError errorWithDomain:@"org.unixnu.marble.Installer" code:1
+                userInfo:@{NSLocalizedDescriptionKey:@"安装包缺少有效的 ZIP 结束记录，文件可能未下载完整。请重新下载后再选择。"}];
+        }
         NSDictionary *info = error ? nil : PackageInfo(copy);
         NSString *size = [NSByteCountFormatter stringFromByteCount:
             [fm attributesOfItemAtPath:copy.path error:nil].fileSize countStyle:NSByteCountFormatterCountStyleFile];

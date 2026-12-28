@@ -12,6 +12,33 @@ extern const char *archive_entry_pathname(struct archive_entry *);
 extern ssize_t archive_read_data(struct archive *, void *, size_t);
 extern int archive_read_free(struct archive *);
 
+// libarchive can stream local headers even when the download ends inside
+// the central directory. MobileInstallation needs the ZIP end record too.
+BOOL PackageHasEndRecord(NSURL *url) {
+    FILE *file = fopen(url.fileSystemRepresentation, "rb");
+    if (!file) return NO;
+    BOOL found = NO;
+    if (fseeko(file, 0, SEEK_END) == 0) {
+        off_t size = ftello(file);
+        if (size >= 22) {
+            size_t count = (size_t)MIN(size, (off_t)(22 + UINT16_MAX));
+            NSMutableData *tail = [NSMutableData dataWithLength:count];
+            if (fseeko(file, size - count, SEEK_SET) == 0 &&
+                fread(tail.mutableBytes, 1, count, file) == count) {
+                const uint8_t *bytes = tail.bytes;
+                for (size_t end = count; end >= 22; --end) {
+                    const uint8_t *p = bytes + end - 22;
+                    if (memcmp(p, "PK\005\006", 4) != 0) continue;
+                    uint16_t comment = p[20] | ((uint16_t)p[21] << 8);
+                    if (comment == count - end) { found = YES; break; }
+                }
+            }
+        }
+    }
+    fclose(file);
+    return found;
+}
+
 NSDictionary *PackageInfo(NSURL *url) {
     struct archive *a = archive_read_new();
     if (!a) return nil;
