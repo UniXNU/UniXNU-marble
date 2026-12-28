@@ -17,12 +17,16 @@
 extern "C" {
 extern volatile uint32_t marble_haptics_play_count;
 int native_marble_haptics_drive(unsigned amplitude);
+unsigned native_marble_haptics_period_us(void);
 int native_marble_haptics_quiet(void);
+int native_marble_haptics_power_down(void);
 void native_marble_haptics_runtime(void);
 void native_marble_haptics_runtime_stop(void);
 // ready, opens, writes, frames, loud frames, queued segments, consumed segments,
 // hardware starts, stops, rejected packets, last error, peak PCM, queue high
 // water, active, clients, STOPs, late segments, generation, STARTs, amplitude.
+// [20] delayed power downs, [21..23] last pulse input/output peaks and
+// scheduled duration in microseconds, [24] last sustained amplitude.
 volatile uint32_t marble_haptics_runtime_stats[32];
 }
 
@@ -91,7 +95,21 @@ int deviceWrite(dev_t, struct uio *uio, int) {
             const uint64_t now = mach_absolute_time();
             const uint64_t at = packet->host_time ? packet->host_time : now;
             const unsigned needed = (packet->frames + kFramesPerSegment - 1) / kFramesPerSegment;
-            if (at > now + ticksPerSecond || at + ticksPerSecond / 10 < now) result = ERANGE;
+            if (at > now + ticksPerSecond || (at < now && now-at > ticksPerSecond / 10)) {
+                const auto *pcm = reinterpret_cast<const int16_t *>(packet + 1);
+                unsigned peak = 0;
+                for (unsigned i=0; i<packet->frames; ++i) {
+                    const unsigned magnitude = pcm[i]<0 ? -int(pcm[i]) : int(pcm[i]);
+                    if (magnitude>peak) peak=magnitude;
+                }
+                marble_haptics_runtime_stats[25] = peak;
+                marble_haptics_runtime_stats[26] = uint32_t(int64_t(at-now)/int64_t(ticksPerSecond/1000));
+                // Discard expired silence without failing the HAL write.
+                // Never replay a late vibration or drop a queued stop.
+                if (peak<128 && at<now && !count && !marble_haptics_runtime_stats[13])
+                    ++marble_haptics_runtime_stats[27];
+                else result = ERANGE;
+            }
             else if (needed > kSegments - count) result = EWOULDBLOCK;
             else {
                 const auto *samples = reinterpret_cast<const int16_t *>(packet + 1);
@@ -148,14 +166,23 @@ extern "C" void native_marble_haptics_runtime(void) {
     marble_haptics_runtime_stats[0] = 1;
     IOLog("MarbleHaptics: Actuator endpoint ready, PCM16 48000 Hz, envelope 2 ms\n");
     unsigned activeGeneration = generation, applied = 0;
-    uint64_t expires = 0;
+    uint64_t expires = 0, powerDeadline = 0, onset = 0;
+    // HAP520, factory-calibrated period. Give short UI transients three cycles to build
+    // displacement, then return to the original envelope over two cycles.
+    const uint64_t cycle = ticksPerSecond * native_marble_haptics_period_us() / 1000000;
+    // MiCode marble-s-oss BOOST_VREG_OFF_DELAY_SECONDS. Stop PLAY at
+    // the requested edge, but keep the supply ready between short taps.
+    auto quiet = [&]() {
+        powerDeadline = mach_absolute_time() + 2 * ticksPerSecond;
+        return native_marble_haptics_quiet();
+    };
     while (!stopping) {
         const uint64_t now = mach_absolute_time();
         if (activeGeneration != generation) {
             activeGeneration = generation;
             if (applied) {
                 IOLockUnlock(lock);
-                int result = native_marble_haptics_quiet();
+                int result = quiet();
                 IOLockLock(lock);
                 if (result) error(result);
                 ++marble_haptics_runtime_stats[8];
@@ -163,8 +190,17 @@ extern "C" void native_marble_haptics_runtime(void) {
             applied = 0;
             marble_haptics_runtime_stats[13] = 0;
         }
+        if (powerDeadline && now >= powerDeadline) {
+            IOLockUnlock(lock);
+            int result = native_marble_haptics_power_down();
+            IOLockLock(lock);
+            if (result) error(result);
+            else ++marble_haptics_runtime_stats[20];
+            powerDeadline = result ? mach_absolute_time() + ticksPerSecond : 0;
+            continue;
+        }
         if (count && queue[head].at <= now) {
-            const Segment segment = queue[head];
+            Segment segment = queue[head];
             head = (head + 1) % kSegments;
             --count;
             ++marble_haptics_runtime_stats[6];
@@ -173,16 +209,32 @@ extern "C" void native_marble_haptics_runtime(void) {
                 continue;
             }
             expires = segment.end + ticksPerSecond / 125; // 8 ms underflow deadline
+            const unsigned input = segment.amplitude;
+            if (input) {
+                if (!applied) {
+                    onset = segment.at;
+                    for (unsigned i = 21; i <= 24; ++i) marble_haptics_runtime_stats[i] = 0;
+                }
+                const uint64_t age = segment.at > onset ? segment.at - onset : 0;
+                if (age < 5 * cycle) {
+                    // 3x below quarter scale. Compress the upper range
+                    // monotonically to retain headroom for strong effects.
+                    const unsigned extra = input <= 64 ? 2 * input : (255 - input) * 128 / 191;
+                    const uint64_t remaining = age <= 3 * cycle ? 2 * cycle : 5 * cycle - age;
+                    segment.amplitude += unsigned(extra * remaining / (2 * cycle));
+                }
+            }
             if (applied != segment.amplitude) {
                 IOLockUnlock(lock);
+                if (segment.amplitude) powerDeadline = 0;
                 int result = segment.amplitude ? native_marble_haptics_drive(segment.amplitude) :
-                    native_marble_haptics_quiet();
+                    quiet();
                 IOLockLock(lock);
                 if (result) {
                     error(result);
                     resetQueue();
                     IOLockUnlock(lock);
-                    native_marble_haptics_quiet();
+                    quiet();
                     IOLockLock(lock);
                     applied = 0;
                 } else {
@@ -196,11 +248,18 @@ extern "C" void native_marble_haptics_runtime(void) {
                 marble_haptics_runtime_stats[13] = applied != 0;
                 marble_haptics_runtime_stats[19] = applied;
             }
+            if (applied) {
+                if (input > marble_haptics_runtime_stats[21]) marble_haptics_runtime_stats[21] = input;
+                if (applied > marble_haptics_runtime_stats[22]) marble_haptics_runtime_stats[22] = applied;
+                if (segment.end >= onset)
+                    marble_haptics_runtime_stats[23] = uint32_t((segment.end-onset)*1000000/ticksPerSecond);
+                if (segment.at >= onset + 5 * cycle) marble_haptics_runtime_stats[24] = applied;
+            }
             continue;
         }
         if (applied && now >= expires) {
             IOLockUnlock(lock);
-            int result = native_marble_haptics_quiet();
+            int result = quiet();
             IOLockLock(lock);
             if (result) error(result);
             ++marble_haptics_runtime_stats[8];
@@ -210,6 +269,7 @@ extern "C" void native_marble_haptics_runtime(void) {
         }
         uint64_t deadline = count ? queue[head].at : 0;
         if (applied && (!deadline || expires < deadline)) deadline = expires;
+        if (powerDeadline && (!deadline || powerDeadline < deadline)) deadline = powerDeadline;
         if (deadline) IOLockSleepDeadline(lock, &count, deadline, THREAD_UNINT);
         else IOLockSleep(lock, &count, THREAD_UNINT);
     }
@@ -217,6 +277,7 @@ extern "C" void native_marble_haptics_runtime(void) {
     resetQueue();
     IOLockUnlock(lock);
     native_marble_haptics_quiet();
+    native_marble_haptics_power_down();
     marble_haptics_runtime_stats[0] = 0;
     marble_haptics_runtime_stats[13] = 0;
 }

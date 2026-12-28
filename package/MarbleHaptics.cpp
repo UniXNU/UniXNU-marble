@@ -26,6 +26,7 @@ void native_marble_haptics_restore(void);
 void native_marble_haptics_runtime(void);
 void native_marble_haptics_runtime_stop(void);
 int native_marble_haptics_drive(unsigned);
+unsigned native_marble_haptics_period_us(void);
 int native_marble_haptics_quiet(void);
 }
 
@@ -62,12 +63,17 @@ uint64_t frequency;
 volatile uint32_t running, stopping, restored;
 uint32_t lastError;
 unsigned mode;
-bool driveActive;
+bool driveActive, boostHeld;
 
 // HAP520 board parameters.
 constexpr uint32_t vmaxMV = 1450, vmaxStepMV = 50;
 constexpr uint32_t tlraUS = 5882, tlraStepUS = 5;
-constexpr uint8_t brakeMode = 1, brakeSineGain = 0;
+constexpr uint8_t brakeMode = 1, brakeSineGain = 0, sineWave = 1;
+// HAP_CFG_SPMI_PLAY: keep BRAKE_EN set on both edges of PLAY_EN
+// (Qualcomm msm 9671bc00773d, haptics_enable_play). Mode and samples
+// alone do not arm the HAP520 brake.
+constexpr uint8_t directSource = 0x01, brakeEnable = 0x08, playEnable = 0x80;
+constexpr uint8_t brakeSamples[8] = {0xff, 0x3f, 0x1f};
 constexpr uint8_t directAmplitude = 0xff, playMilliseconds = 100;
 
 void barrier() { __asm__ volatile("dsb sy" ::: "memory"); }
@@ -141,6 +147,37 @@ void report(const Peripheral &peripheral, const char *name, unsigned slot) {
     IOLog("MarbleHaptics: %s apid=%u mapping=%x owner=%u\n",
         name, peripheral.apid, peripheral.mapping, peripheral.owner);
 }
+// PM8350B HAP520: XBL leaves the closed-loop count in SDAM. The
+// LAST_GOOD counter is in the PMIC status mux, not the period register.
+// MiCode marble-s-oss haptics_get_closeloop_lra_period and
+// haptics_adjust_lra_period, including the 32 kHz sleep-clock correction.
+unsigned resonanceUS = tlraUS, programmedPeriod = tlraUS / tlraStepUS;
+void readResonance() {
+    uint8_t mode=0, sel=0, ext=0, pair[2]={};
+    if (readByte(cfg,0x72,mode)) return;
+    note(10,mode);
+    if ((mode&12)!=4 && writeByte(cfg,0x72,(mode&~12u)|4)) return;
+    const unsigned saved = marble_haptics_stats[41];
+    const unsigned count = saved & 0x1fff;
+    if ((saved&0x2000) && count && !readByte(cfg,0x70,sel) && !readByte(cfg,0x71,ext)) {
+        int status = writeByte(cfg,0x71,0);
+        if (!status) status = writeByte(cfg,0x70,3);
+        if (!status) status = readPair(cfg,0x09,pair);
+        writeByte(cfg,0x71,ext);
+        writeByte(cfg,0x70,sel);
+        if (!status) {
+            const unsigned last = ((pair[0]&31)<<8) | pair[1];
+            note(11,last);
+            const unsigned period = uint64_t(last)*last*813850/count/1000000;
+            note(12,period);
+            if (period && 1000000/period>=160 && 1000000/period<=180)
+                resonanceUS = period;
+        }
+    }
+    programmedPeriod = resonanceUS*1024/1000/tlraStepUS;
+    note(13,resonanceUS);
+    note(14,programmedPeriod);
+}
 bool setup() {
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     if (!frequency || !core.open(0xc400000, 0x3000) || !config.open(0xc42d000, 0x4000) ||
@@ -187,6 +224,7 @@ bool setup() {
     if (!readByte(cfg, 0x48, value)) note(39, value);
     if (!readPair(cfg, 0x5c, pair)) note(40, (uint32_t(pair[0]) << 8) | pair[1]);
     if (!readPair(sdam, 0x46, pair)) note(41, (uint32_t(pair[0]) << 8) | pair[1]);
+    readResonance();
     if (!readByte(sdam, 0x42, value)) note(42, value);
     if (!readByte(boost, 0x46, value)) note(43, value);
     if (!readByte(boost, 0x0b, value)) note(44, value);
@@ -222,17 +260,25 @@ int configure() {
     if (result) return result;
     result = writeByte(cfg, 0x48, uint8_t(vmaxMV / vmaxStepMV));
     if (result) return result;
-    const uint16_t tlra = uint16_t(tlraUS / tlraStepUS);
+    const uint16_t tlra = uint16_t(programmedPeriod);
     result = writeByte(cfg, 0x5c, uint8_t((tlra >> 8) & 0x0f));
     if (!result) result = writeByte(cfg, 0x5d, uint8_t(tlra & 0xff));
     if (result) return result;
-    result = writeByte(cfg, 0x50, uint8_t((brakeMode << 6) | (brakeSineGain << 2)));
+    uint8_t periodBytes[2] = {};
+    if (!readPair(cfg,0x5c,periodBytes)) note(15,(periodBytes[0]<<8)|periodBytes[1]);
+    result = writeByte(cfg, 0x50, uint8_t((brakeMode << 6) | (brakeSineGain << 2) | sineWave));
     if (result) return result;
-    // DIRECT_PLAY runs with auto resonance disabled and the waveform selected
-    // as sine (root cells select wf-sel = sine).
-    result = writeByte(cfg, 0x49, 0x00);
+    // marble.dts root pattern. Keep Xiaomi's DIRECT_PLAY source and
+    // auto-resonance policy. WF_SQUARE = 0, WF_SINE = 1 on HAP520.
+    for (unsigned i = 0; i < sizeof(brakeSamples) && !result; ++i)
+        result = writeByte(ptn, 0x70 + i, brakeSamples[i]);
+    if (!result) result = writeByte(cfg, 0x49, sineWave);
     if (!result) result = writeByte(cfg, 0x63, 0x00);
     if (!result) result = writeByte(ptn, 0x26, directAmplitude);
+    uint8_t value = 0;
+    if (!result && !readByte(cfg, 0x49, value)) note(58, value);
+    if (!result && !readByte(cfg, 0x50, value)) note(59, value);
+    if (!result && !readByte(ptn, 0x70, value)) note(60, value);
     return result;
 }
 int playOnce() {
@@ -316,33 +362,66 @@ extern "C" void native_marble_haptics_stop(void) {
     native_marble_haptics_runtime_stop();
     for (unsigned tries = 0; tries < 20 && __atomic_load_n(&running, __ATOMIC_ACQUIRE); ++tries) IOSleep(10);
 }
+extern "C" unsigned native_marble_haptics_period_us(void) { return resonanceUS; }
 extern "C" int native_marble_haptics_drive(unsigned amplitude) {
     if (!amplitude || amplitude > 255 || stopping) return kIOReturnBadArgument;
     int result = 0;
-    if (!driveActive) {
+    if (!boostHeld) {
         result = configure();
         if (!result) result = writeByte(cfg, 0x66, 0x07);
         if (!result) result = boostVreg(true);
         uint32_t status = 0;
         if (!result && !waitBoostReady(&status)) result = kIOReturnNotReady;
         note(45, status);
+        if (!result) boostHeld = true;
+    } else if (!driveActive) result = writeByte(cfg, 0x66, 0x07);
+    // HAP520 TOGGLE_CAL_RC_CLK when reusing a live open-loop boost.
+    if (!result && !driveActive && boostHeld) {
+        uint8_t mode=0, vreg=0, follow=0;
+        result = readByte(boost,0x46,vreg);
+        if (!result) result = readByte(boost,0x41,follow);
+        if (!result && (vreg&0x80) && !(follow&0x80)) {
+            result = readByte(cfg,0x72,mode);
+            if (!result && (mode&12)==4) {
+                result = writeByte(cfg,0x72,mode&~12u);
+                if (!result) result = writeByte(cfg,0x72,mode);
+                if (result) writeByte(cfg,0x72,mode);
+                else ++marble_haptics_stats[7];
+            }
+        }
     }
     if (!result) result = writeByte(ptn, 0x26, uint8_t(amplitude));
-    if (!result && !driveActive) result = writeByte(cfg, 0x4c, 0x81);
+    if (!result && !driveActive) {
+        result = writeByte(cfg, 0x4c, directSource | brakeEnable | playEnable);
+        uint8_t value = 0;
+        if (!result && !readByte(cfg, 0x4c, value)) note(61, value);
+    }
     if (!result) driveActive = true;
     else {
         writeByte(cfg, 0x4c, 0x01);
         boostVreg(false);
-        driveActive = false;
+        boostHeld = driveActive = false;
         note(47, uint32_t(result));
     }
     return result;
 }
 extern "C" int native_marble_haptics_quiet(void) {
-    int result = writeByte(cfg, 0x4c, 0x01);
-    int power = boostVreg(false);
+    int result = writeByte(cfg, 0x4c, directSource | (driveActive ? brakeEnable : 0));
+    uint8_t value = 0;
+    if (!result && driveActive && !readByte(cfg, 0x4c, value)) note(62, value);
+    if (!result && driveActive && !readByte(cfg, 0x0c, value)) note(63, value);
     driveActive = false;
-    return result ? result : power;
+    if (result) {
+        boostVreg(false);
+        boostHeld = false;
+    }
+    return result;
+}
+extern "C" int native_marble_haptics_power_down(void) {
+    if (!boostHeld) return 0;
+    int result = boostVreg(false);
+    if (!result) boostHeld = false;
+    return result;
 }
 extern "C" void native_marble_haptics_restore(void) {
     if (!cfg.found && !ptn.found) return;
