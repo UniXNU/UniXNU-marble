@@ -222,6 +222,20 @@ void post_event(uint32_t code, const void *payload, size_t length) {
   const int error = sheng_kev_post(&msg);
   if ((code != kEvScanDone && code != kEvScanCacheUpdated && code != kEvRssiChanged) || error) log(6, "wifi-net: event %u bytes %u -> %d", code, static_cast<unsigned>(length), error);
 }
+// Keep the BSSID and its last measurement together across ioctl and station threads.
+uint64_t gLastSignal;
+int link_signal(const nw_wifi_status &st) {
+  uint64_t key = 0;
+  memcpy(&key, st.bssid, 6);
+  key <<= 8;
+  if (st.signal_dbm >= -127 && st.signal_dbm < 0) {
+    __atomic_store_n(&gLastSignal, key | static_cast<uint8_t>(st.signal_dbm), __ATOMIC_RELEASE);
+    return st.signal_dbm;
+  }
+  const uint64_t cached = __atomic_load_n(&gLastSignal, __ATOMIC_ACQUIRE);
+  if (cached && (cached & ~0xffULL) == key) return static_cast<int8_t>(cached);
+  return 0;
+}
 void post_rssi_changed(int signal_dbm) {
   if (signal_dbm < -127 || signal_dbm >= 0) return;
   lqm_event27 ev{};
@@ -254,8 +268,12 @@ void post_bssid_changed(const uint8_t *bssid) {
   post_event(kEvBssidChanged, &event, sizeof event);
 }
 void post_link_down(bool involuntary, int reason) {
+  const int last = static_cast<int8_t>(__atomic_exchange_n(&gLastSignal, 0ULL, __ATOMIC_ACQ_REL));
   post_link(false);
   link_event ev{}; ev.down = 1; ev.involuntary = involuntary; ev.reason = static_cast<uint32_t>(reason);
+  ev.rssi = last < 0 ? last : -95;
+  ev.noise = static_cast<uint16_t>(-95);
+  ev.snr = ev.rssi > -95 ? ev.rssi + 95 : 0;
   post_event(kEvLinkChanged, &ev, sizeof ev);
   post_event(kEvSsidChanged, nullptr, 0); post_bssid_changed(nullptr);
 }
@@ -358,20 +376,25 @@ void on_connect_done(int result) {
   if (result == NW_RES_OK) {
     if (gKeyed) post_event(kEvRsnHandshakeDone, nullptr, 0);
     post_event(kEvSsidChanged, nullptr, 0); post_bssid_changed(snapshot.bssid);
-    nw_wifi_status st; nw_wifi_status_get(&st);
+    nw_wifi_status st = snapshot;
+    st.signal_dbm = link_signal(st);
     link_event ev; memset(&ev, 0, sizeof ev); ev.rssi = st.signal_dbm; ev.noise = static_cast<uint16_t>(-95); ev.snr = st.signal_dbm > -95 ? st.signal_dbm + 95 : 0;
     post_event(kEvLinkChanged, &ev, sizeof ev);
     post_rssi_changed(st.signal_dbm);
   }
 }
 void on_link_lost(int reason) {
+  // A delayed loss from the previous association must not tear down its successor.
+  if (!gPower || gLinkSuppressed || gAssocResult != kAssocOk) return;
+  nw_wifi_status current; nw_wifi_status_get(&current);
+  if (current.state >= NW_STA_AUTH) return;
   log(6, "wifi-net: link lost: reason %d", reason);
   gAssocResult = kAssocFailed;
   post_link_down(true, reason);
 }
 void on_link_update(const nw_wifi_status *status) {
   if (!gPower || gLinkSuppressed || status->state != NW_STA_UP || status->signal_dbm >= 0) return;
-  post_rssi_changed(status->signal_dbm);
+  post_rssi_changed(link_signal(*status));
 }
 // What the address configuration exchanges, as it crosses the interface: DHCP messages (type, transaction, offered address) and ARP, the first
 // ones of each direction, and per-kind counts for the traffic line.
@@ -801,7 +824,9 @@ int apple80211(bool set, apple80211req &rq) {
   case kChannel: if (st.state < NW_STA_AUTH) return ENOENT; w[0] = 1; fill_channel(*reinterpret_cast<channel *>(out.raw + 4), st.freq_mhz); return copy_out(rq, w, 16);
   case kRssi: case kNoise: {   // {version, radios, unit (0: dBm), per chain[4], aggregate, extension per chain[4], its aggregate}
     if (type == kRssi && st.state != NW_STA_UP) return ENOENT;
-    const uint32_t v = static_cast<uint32_t>(type == kRssi ? static_cast<int32_t>(st.signal_dbm) : -95);
+    const int signal = type == kRssi ? link_signal(st) : -95;
+    if (!signal) return ENOENT;
+    const uint32_t v = static_cast<uint32_t>(signal);
     w[0] = 1; w[1] = 1; w[2] = 0; for (int i = 3; i < 13; i++) w[i] = v; return copy_out(rq, w, 13 * 4); }
   case kRate: return answer_value(rq, st.state == NW_STA_UP ? st.tx_rate_100kbps / 10 : 0);
   case kTxPower: return answer_value(rq, 15);
@@ -847,7 +872,8 @@ int apple80211(bool set, apple80211req &rq) {
     b.ssid_len = st.ssid_len <= 32 ? st.ssid_len : 32;
     memcpy(b.ssid, st.ssid, b.ssid_len);
     b.freq_mhz = st.freq_mhz ? st.freq_mhz : 2412;
-    b.signal_dbm = (st.signal_dbm < 0 && st.signal_dbm >= -127) ? st.signal_dbm : -60;
+    b.signal_dbm = link_signal(st);
+    if (!b.signal_dbm) b.signal_dbm = -60;
     b.beacon_int = 100;
     b.caps = gKeyed ? 0x0411 : 0x0401;
     b.ie[0] = 0;
