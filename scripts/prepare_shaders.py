@@ -12,6 +12,12 @@ from target import INPUTS, OS_VOLUME, SYSTEM, digest, save
 from marble_native_metal import NM_REPO, build_air_precompiler
 
 TOOLS = NM_REPO/'cpp/air-to-nir/tools'
+# GESS/mlx alone exceeds the 128 MiB runtime addon loader limit (~95 MiB IR3);
+# MercuryPosterExtension/default consistently hits the 1800s precompile timeout.
+SKIP_LIBRARIES = {
+    'System/Library/PrivateFrameworks/GESS.framework/mlx.metallib',
+    'System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex/default.metallib',
+}
 
 
 def restore_pack(pack, staging):
@@ -38,10 +44,11 @@ def prepare(root, compiler=None):
     report = root/(name + '.json')
     # Runtime and bundled shader variants must use the same sample lowering.
     compiler_env = dict(os.environ, NATIVE_METAL_SINGLE_SAMPLE='1')
+    volume = SYSTEM['images']['OS']['volume_uuid']
     restored = {}
     if output.exists() and report.exists():
         prior = json.loads(report.read_text())
-        if (prior.get('native_msaa') is False and prior['build'] == build and
+        if (prior.get('native_msaa') is False and prior['build'] == build and prior.get('volume_uuid') == volume and
                 prior['sha256'] == digest(output) and prior['compiler'] == digest(compiler)):
             if not any(r.get('timeout') or 'exit' in r for r in prior['libraries'].values()):
                 return output
@@ -49,11 +56,12 @@ def prepare(root, compiler=None):
     roots = [system]
     if library_index and library_index.is_file():
         index = json.loads(library_index.read_text())
-        if index['build'] != build:
+        if index['build'] != build or index.get('volume_uuid') != volume:
             raise ValueError('Metal library index targets a different system')
-        libraries = [system/name for name in index['libraries']]
+        libraries = [system/name for name in index['libraries'] if name not in SKIP_LIBRARIES]
     else:
-        libraries = sorted(path for folder in roots for path in folder.rglob('*.metallib') if path.is_file())
+        libraries = sorted(path for folder in roots for path in folder.rglob('*.metallib')
+                           if path.is_file() and str(path.relative_to(system)) not in SKIP_LIBRARIES)
     if system/'System/Library/Frameworks/QuartzCore.framework/default.metallib' not in libraries:
         raise ValueError(f'Mount the {build} OS image before generating the shader cache')
     with tempfile.TemporaryDirectory(dir=root) as staging:
@@ -79,6 +87,6 @@ def prepare(root, compiler=None):
         if not (quartz.get('cache_stores') or quartz.get('cache_hits')):
             raise ValueError('QuartzCore produced no cached shaders')
         subprocess.run([sys.executable, TOOLS/'pack_air_cache.py', '--stage-dir', staging, '--out', output], check=True)
-    save(report, dict(build=build, native_msaa=False, compiler=digest(compiler),
+    save(report, dict(build=build, volume_uuid=volume, native_msaa=False, compiler=digest(compiler),
                       sha256=digest(output), libraries=results))
     return output

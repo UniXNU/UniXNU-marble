@@ -29,8 +29,7 @@ def _seed_archives():
             shutil.copy2(src, dst)
 
 def poster_provider_table():
-    from prepare_phone_resources import unpack_addon
-    cache = plistlib.loads(unpack_addon(base / 'runtime.gpuaddon')['xpc/launchd.plist'][1])
+    cache = stock_launchd()
     register_posters(cache, None)
     directory = '/System/Library/ExtensionKit/Extensions/'
     records = []
@@ -44,6 +43,21 @@ def poster_provider_table():
             raise ValueError(f'Unexpected poster executable: {executable}')
         records.append('    {' + json.dumps(info['CFBundleIdentifier']) + ', ' + json.dumps(executable) + '},')
     (work / 'MarblePosterProviders.inc').write_text('\n'.join(records) + '\n')
+
+
+def stock_bindings(abi, family):
+    record = json.loads((abi.RECORDS / (family + '.json')).read_text())
+    if record['kernelcache_sha256'] != KERNEL['kernel']['prelink']['kernelcache_sha256']:
+        raise ValueError(f'{family} bindings refer to a different kernel collection')
+    folder = work / family
+    folder.mkdir(exist_ok=True)
+    bindings = {symbol: int(value, 16) for symbol, value in record['bindings'].items()}
+    objects = []
+    for source in abi.emit_bindings(bindings, folder):
+        obj = source.with_suffix('.o')
+        abi.assemble(source, obj)
+        objects.append(obj)
+    return objects
 
 
 def kernel_build():
@@ -75,6 +89,7 @@ def kernel_build():
         obj = source.with_suffix('.o')
         abi_mod.assemble(source, obj)
         objects.append(obj)
+    objects.extend(stock_bindings(abi_mod, 'marble-boot'))
     board.archive_replace(work / 'libMarbleBoot.a', objects)
     storage_units = [(board.STORAGE / (s + '.command.json'), board.PKG / (s + '.cpp'))
                      for s in ('MarbleRootDisk', 'MarbleUfs')]
@@ -87,6 +102,7 @@ def kernel_build():
     gpu_records = [SDK / 'marble-gpu/obj' / (s.stem + '.command.json') for s in gpu_sources]
     with ThreadPoolExecutor(max_workers=8) as pool:
         gpu_objs = list(pool.map(lambda r: k.compile_source(r, incremental=True), gpu_records))
+    gpu_objs.extend(stock_bindings(abi_mod, 'marble-gpu'))
     board.archive_replace(work / 'libMarbleGpu.a', gpu_objs)
     arm_cpu_obj = k.compile_source(board.BOOT / 'MarbleCpu.command.json',
                                    board.PKG / 'runtime/ArmCpu27.cpp', incremental=True)
@@ -98,9 +114,11 @@ def kernel_build():
                                   patched_dt, incremental=False)
     board.archive_replace(work / 'libArmDTPlatform.a', [arm_dt_obj])
     core_archive = XNU_16K_DIR / 'obj/RELEASE_ARM64_BCM2837/mach.release.bcm2837.link/mach.release.bcm2837.a'
+    from marble_necp import network_core
+    core_archive = network_core(core_archive)
     k.link(('marble-gpu','marble-boot','marble-storage','armcpu','armdt-platform'), core_archive)
     native = work/'kernel.native.macho'
-    old = KERNEL['root']['systemos_volume_uuid'].encode()
+    old = KERNEL['kernel']['linked_systemos_volume_uuid'].encode()
     new = SYSTEM['images']['Cryptex1,SystemOS']['volume_uuid'].encode()
     raw = native.read_bytes()
     if old != new:
@@ -187,8 +205,19 @@ def register_posters(cache, files):
     return sorted(registered)
 
 
+def stock_launchd():
+    return plistlib.loads((system/'System/Library/xpc/launchd.plist').read_bytes())
+
+
 def configure_jobs(data):
-    cache = plistlib.loads(data)
+    cache = stock_launchd()
+    source = plistlib.loads(data)['LaunchDaemons']
+    for label in ('marble.cellular', 'marble.register-webkit', 'marble.debug', 'wifi.supplicant'):
+        name = 'org.unixnu.' + label
+        key = '/System/Library/LaunchDaemons/' + name + '.plist'
+        if key in cache['LaunchDaemons'] or source[key]['Label'] != name:
+            raise ValueError(f'Unexpected board service: {key}')
+        cache['LaunchDaemons'][key] = source[key]
     jobs = cache['LaunchDaemons']
     for label in sorted(ANALYSIS_JOBS):
         key = '/System/Library/LaunchDaemons/' + label + '.plist'
@@ -209,7 +238,10 @@ def install_wallpapers(files, info):
         if key.endswith('/Wallpaper.plist'):
             metadata = plistlib.loads(value[1])
             screen = metadata['logicalScreenClass']
-            if screen != 'any' and (screen != report['screen'] or screen not in Path(key).parent.name):
+            folder = Path(key).parent.name
+            model_specific = (folder.endswith('-' + identity['target_type'] + '.wallpaper')
+                              and identity['product'] in metadata.get('productTypes', []))
+            if screen != 'any' and (screen != report['screen'] or not (screen in folder or model_specific)):
                 raise ValueError(f'Invalid wallpaper screen: {key}')
             for variants in metadata['assets'].values():
                 for properties in variants.values():
@@ -259,6 +291,16 @@ def resign_addon_binaries(files, info, pagesize):
             ps_m = re.search(r'^Page size=(\d+)$', old_info, re.M)
             if not old_hash_m or not id_m or not ps_m:
                 raise RuntimeError(f'Missing codesign metadata for {key}:\n{old_info}')
+            if key == keep_hal:
+                from build_marble_haptics import build_driver
+                def sdk_path(name):
+                    return Path(subprocess.check_output(
+                        ['xcrun', '--sdk', name, '--show-sdk-path'], text=True).strip())
+                cdhash = build_driver(tmp, sdk_path('iphoneos'), sdk_path('macosx'))
+                retired.add(bytes.fromhex(old_hash_m.group(1)))
+                added.add(bytes.fromhex(cdhash))
+                files[key] = (mode, (tmp / 'MarbleHaptics.driver/MarbleHaptics').read_bytes())
+                continue
             if int(ps_m.group(1)) == pagesize:
                 continue
             ent = subprocess.run(['codesign', '-d', '--xml', '--entitlements', '-', str(bin_path)],
@@ -288,6 +330,25 @@ def runtime_build(compiler):
     from marble_native_metal import NM_REPO, build_plugin, pack_addon, sign_binary
     runtime.mkdir(parents=True, exist_ok=True)
     files = unpack_addon(base/'runtime.gpuaddon')
+    # A device dump must replace the whole WCN6855 set together, including the M16T BDF.
+    wifi_root = Path('firmware/ath11k/WCN6855/hw2.1')
+    if (INPUTS / wifi_root).is_dir():
+        for name in ('amss.bin', 'board-2.bin', 'm3.bin', 'regdb.bin'):
+            key = str(wifi_root / name)
+            blob = (INPUTS / key).read_bytes()
+            if not blob:
+                raise ValueError(f'Empty Wi-Fi firmware file: {key}')
+            files[key] = (files[key][0], blob)
+    model = KERNEL['ui_identity']['target_type']
+    for resource in (f'System/Library/EventTimingProfiles/{model}.Default.plist',
+                     f'System/Library/EventTimingProfiles/{model}.Touch.plist',
+                     f'Library/Audio/Tunings/{model}/Haptics/hapticengineconfig.plist'):
+        if not (system/resource).is_file():
+            raise FileNotFoundError(system/resource)
+    # Keep the hardware HAL, use stock timing and audio tuning on the system volume.
+    for key in list(files):
+        if key.startswith(('event-timing/', 'haptics-tunings/')):
+            del files[key]
     info = json.loads((base/'report.json').read_text())
     resigned_retired, resigned_added = resign_addon_binaries(files, info, PAGE_SIZE)
     install_wallpapers(files, info)
@@ -325,7 +386,9 @@ def runtime_build(compiler):
             files.pop(key)
     seed = runtime/'air-cache-system.nmpack'
     seed_report = json.loads(seed.with_suffix('.json').read_text())
-    if (seed_report.get('native_msaa') is not False or seed_report['build'] != SYSTEM['build'] or digest(seed) != seed_report['sha256'] or
+    if (seed_report.get('native_msaa') is not False or seed_report['build'] != SYSTEM['build']
+            or seed_report.get('volume_uuid') != SYSTEM['images']['OS']['volume_uuid']
+            or digest(seed) != seed_report['sha256'] or
             seed_report['compiler'] != digest(compiler)):
         raise ValueError('System shader cache mismatch')
     shutil.copyfile(seed, nm_bundle/'air-cache.nmpack')
@@ -353,6 +416,8 @@ def runtime_build(compiler):
             mode = 0o755 if (rel == 'NativeAdrenoMetal' or rel.endswith('.dylib')) else 0o644
             files[bundle + rel] = (mode, path.read_bytes())
     cache = configure_jobs(files['xpc/launchd.plist'][1])
+    from marble_ssh import install_ssh
+    install_ssh(files, cache, resigned_added)
     info['poster_providers'] = register_posters(cache, files)
     path = runtime/'launchd.plist'
     path.write_bytes(plistlib.dumps(cache,sort_keys=False))
