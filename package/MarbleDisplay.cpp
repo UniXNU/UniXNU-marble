@@ -4,6 +4,7 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IODeviceMemory.h>
 #include "display/SurfaceRegion.h"
+#include "OriginalLegacyFramebufferABI.h"
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOUserClient.h>
 #include <libkern/c++/OSMetaClass.h>
@@ -287,15 +288,21 @@ void native_legacy_frame_colors_observed(const uint32_t *colors, const uint64_t 
 void native_legacy_swap_validation_observed(bool accepted, unsigned reason, const void *request, const void *surface)
 {
     if(accepted)native_marble_input_swap_begin(request);
-    marble_display_validation = reason;
+    marble_display_validation = reason & 255u;
     if (!accepted) {
         ++marble_display_rejections;
         if (request && marble_display_rejections <= 3) {
             const auto *bytes = static_cast<const uint8_t *>(request);
-            const unsigned offsets[] = {17,21,25,29,81,85,89,93,792,796,800,804,808,812,816,820};
+            const unsigned layer = reason >> 16;
+            const unsigned delta = layer < 4 ? layer * 16 : 0;
+            const unsigned src = kRequestRect0 + delta, dst = kRequestRect1 + delta;
+            const unsigned offsets[] = {src,src+4,src+8,src+12,dst,dst+4,dst+8,dst+12,
+                kRequestMasks,kRequestMasks+4,kRequestMasks+8,kRequestOptions,kRequestOptions+4,
+                kRequestOptions+8,kRequestDims,kRequestDims+4};
+            memset(marble_display_rejected_request, 0, sizeof(marble_display_rejected_request));
             marble_display_rejected_request[0] = reason;
             for (unsigned i = 0; i < 16; ++i) memcpy(&marble_display_rejected_request[i+1], bytes+offsets[i], 4);
-            if (surface) {
+            if (surface && const_cast<OSObject *>(static_cast<const OSObject *>(surface))->metaCast("IOSurface")) {
                 OSObject *object = const_cast<OSObject *>(static_cast<const OSObject *>(surface));
                 marble_display_rejected_request[17] = static_cast<uint32_t>(native_legacy_surface_width(object));
                 marble_display_rejected_request[18] = static_cast<uint32_t>(native_legacy_surface_height(object));
@@ -304,12 +311,12 @@ void native_legacy_swap_validation_observed(bool accepted, unsigned reason, cons
                 marble_display_rejected_request[21] = static_cast<uint32_t>(native_legacy_surface_stride(object));
                 marble_display_rejected_request[22] = static_cast<uint32_t>(native_legacy_surface_allocation(object));
             }
-            IOLog("MarbleDisplay: geometry reason=%u rect0=%u,%u,%u,%u rect1=%u,%u,%u,%u masks=%x/%x/%x options=%x/%x/%x size=%ux%u surface=%p\n",
-                reason, marble_display_rejected_request[1], marble_display_rejected_request[2], marble_display_rejected_request[3], marble_display_rejected_request[4],
+            IOLog("MarbleDisplay: geometry reason=%u detail=%u layer=%u rect0=%u,%u,%u,%u rect1=%u,%u,%u,%u masks=%x/%x/%x options=%x/%x/%x size=%ux%u format=%08x planes=%u\n",
+                reason & 255u, (reason >> 8) & 255u, layer, marble_display_rejected_request[1], marble_display_rejected_request[2], marble_display_rejected_request[3], marble_display_rejected_request[4],
                 marble_display_rejected_request[5], marble_display_rejected_request[6], marble_display_rejected_request[7], marble_display_rejected_request[8],
                 marble_display_rejected_request[9], marble_display_rejected_request[10], marble_display_rejected_request[11],
                 marble_display_rejected_request[12], marble_display_rejected_request[13], marble_display_rejected_request[14],
-                marble_display_rejected_request[15], marble_display_rejected_request[16], surface);
+                marble_display_rejected_request[15], marble_display_rejected_request[16], marble_display_rejected_request[19], marble_display_rejected_request[20]);
         }
     }
 }

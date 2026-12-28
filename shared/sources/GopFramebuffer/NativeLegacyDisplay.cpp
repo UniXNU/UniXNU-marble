@@ -707,14 +707,20 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
     }
     // Resolve partial updates against the last submitted scene at queue head.
     // Validation does not advance state, so a cancelled swap cannot leak its planes.
-    bool readScene(const OriginalLegacySwapRequest *request, DirectFrame *frame) {
+    bool readScene(const OriginalLegacySwapRequest *request, DirectFrame *frame, unsigned *failure=nullptr) {
         auto bytes=reinterpret_cast<const unsigned char *>(request);
         auto word=[&](unsigned off){uint32_t v;memcpy(&v,bytes+off,4);return v;};
+        // Rejection detail: 1 mask, 2 canvas, 3 options, 4 object, 5 transform,
+        // 6 format, 7 geometry, 8 bounds, 9 UBWC, 10 slot, 11 layout.
+        auto reject=[&](unsigned cause,unsigned layer=0xffu) {
+            if(failure)*failure=(layer<<16)|(cause<<8)|3u;
+            return false;
+        };
         const uint32_t updates=word(kRequestMasks),bg=word(kRequestMasks+8);
-        if(!native_legacy_multi_layer_state(updates,word(kRequestMasks+4),bg))return false;
+        if(!native_legacy_multi_layer_state(updates,word(kRequestMasks+4),bg))return reject(1);
         uint32_t w=0,h=0;getDisplayDimensions(&w,&h);
-        if(!w || !h || word(kRequestDims)!=w || word(kRequestDims+4)!=h)return false;
-        for(unsigned off=kRequestOptions;off<=kRequestOptions+8;off+=4)if(word(off))return false;
+        if(!w || !h || word(kRequestDims)!=w || word(kRequestDims+4)!=h)return reject(2);
+        for(unsigned off=kRequestOptions;off<=kRequestOptions+8;off+=4)if(word(off))return reject(3);
         if(frame) {
             frame->scene=deferred.valid()?deferred.scene:shown.scene;
             frame->scene.active=true;
@@ -727,14 +733,14 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             memcpy(&surf,bytes+kRequestSurfaces+l*sizeof(surf),sizeof(surf));
             if(frame)frame->scene.plane[l]={};
             if(!surf)continue;
-            if(!surf->metaCast("IOSurface"))return false;
+            if(!surf->metaCast("IOSurface"))return reject(4,l);
             // Disassembly-proven iOS 27 per-layer fields unsupported by SM7475 DPU scanout
             // (GopFramebuffer PR #28): rotation, UI edge blend mode > 1, soft edge coverage, EDR.
             if(word(0x268u+l*4u)!=0u || word(0x214u+l*4u)>1u ||
-               (word(0x258u+l*4u)&0x7fffffffu)!=0u || (bytes[0x22du+l*9u+8u]&1u)!=0u)return false;
+               (word(0x258u+l*4u)&0x7fffffffu)!=0u || (bytes[0x22du+l*9u+8u]&1u)!=0u)return reject(5,l);
             const uint32_t fmt=native_legacy_surface_format(surf),planes=native_legacy_surface_planes(surf);
             const bool half=nativeHalf(fmt,planes);
-            if(!nativeBgra(fmt,planes) && !half && !(fmt==native_dpu::kFmtL10r && !planes))return false;
+            if(!nativeBgra(fmt,planes) && !half && !(fmt==native_dpu::kFmtL10r && !planes))return reject(6,l);
             uint32_t src[4],dst[4];
             memcpy(src,bytes+kRequestRect0+l*16,sizeof(src));
             memcpy(dst,bytes+kRequestRect1+l*16,sizeof(dst));
@@ -742,18 +748,18 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
             if(!native_legacy_rect_in_bounds(src,native_legacy_surface_width(surf),native_legacy_surface_height(surf)) ||
                !native_legacy_rect_in_bounds(dst,w,h) ||
                dst[2]>src[2]*4u || src[2]>dst[2]*4u || dst[3]>src[3]*4u || src[3]>dst[3]*4u ||
-               !MarbleDisplay::geometry(src,dst,w,h,geom))return false;
+               !MarbleDisplay::geometry(src,dst,w,h,geom))return reject(7,l);
             auto *mem=native_legacy_surface_descriptor(surf);
             const uint64_t stride=native_legacy_surface_stride(surf);
             if(!mem || !mem->metaCast("IOMemoryDescriptor") || mem->getLength()>(32ull<<20) ||
                stride>UINT16_MAX || (stride&3u) ||
                stride*(uint64_t(src[1])+src[3])>UINT32_MAX ||
                !native_legacy_surface_bounds_bpp(src[0]+src[2],src[1]+src[3],half?8:4,stride,
-                    native_legacy_surface_allocation(surf),mem->getLength()))return false;
-            if(!frame && !validateUbwcLayer(surf,mem,stride,fmt,planes))return false;
+                    native_legacy_surface_allocation(surf),mem->getLength()))return reject(8,l);
+            if(!frame && !validateUbwcLayer(surf,mem,stride,fmt,planes))return reject(9,l);
             if(frame) {
                 const int slot=directSlot(surf,mem);
-                if(slot<0)return false;
+                if(slot<0)return reject(10,l);
                 const DirectSlot &ds=directSlots[slot];
                 const bool ubwcModeOn=&native_marble_dpu_ubwc_mode && native_marble_dpu_ubwc_mode()>0;
                 if(ds.ubwcActive) {
@@ -761,7 +767,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
                                                     ds.ubwcFlagPitch,ds.compDesc!=nullptr,false};
                     if(!ubwcModeOn || !nativeBgra(fmt,planes) ||
                        !layout.fits(stride,mem->getLength(),native_legacy_surface_width(surf),
-                                    native_legacy_surface_height(surf)))return false;
+                                    native_legacy_surface_height(surf)))return reject(11,l);
                 }
                 frame->scene.plane[l]={slot,uint32_t(stride),fmt,geom};
             }
@@ -1637,6 +1643,12 @@ public:
         OSSafeReleaseNULL(count);OSSafeReleaseNULL(layers);
         if(multiLayer) {
             setProperty("IOMFBDisableFlip",kOSBooleanTrue);
+            // QuartzCore 24C101 defaults to YUV, packed YUV and 4:2:0
+            // scanout when these keys are absent. Our VIG setup programs
+            // RGB only. Have CA convert video before assigning RGB layers.
+            setProperty("IOMFBYUVSupportKey",kOSBooleanFalse);
+            setProperty("IOMFBYUVPackedUnSupported",kOSBooleanTrue);
+            setProperty("IOMFBYUV420UnSupported",kOSBooleanTrue);
         }
         if(&native_marble_dpu_ubwc_mode && native_marble_dpu_ubwc_mode()>0) {
             constexpr uint64_t kMaxComp=32ULL<<20;
@@ -2064,7 +2076,11 @@ public:
             syncDisplayScaleForCanvas(width,height);
             if(multiLayer) {
                 reason=3;
-                accepted=readScene(request,nullptr);
+                accepted=readScene(request,nullptr,&reason);
+                if(!accepted) {
+                    unsigned layer=reason>>16;
+                    surface=layer<MarbleDisplay::layers && ((reason>>8)&255u)>4u ? surfaces[layer] : nullptr;
+                }
             } else if(surface && surface->metaCast("IOSurface") && !surfaces[1] && !surfaces[2] && !surfaces[3] &&
                native_legacy_single_layer_state(word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8))) {
                 reason=3;
