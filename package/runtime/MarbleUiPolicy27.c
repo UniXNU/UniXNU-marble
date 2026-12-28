@@ -29,12 +29,25 @@ const char *native_marble_cellular_text_fixup(unsigned index)
          * continue at d2d14 / d2ef4. Keep Trial and feature gates intact. */
         "dasd,d2cd8,953640f9e00315aa01008052c7e7029460010034,881240f9e80200b4080d40f9a80200b40b000014",
         "dasd,d2e30,743640f9e00314aa0100805271e70294a0050034,681240f9480200b4080d40f9080200b42d000014",
+#ifdef MARBLE_CACHE_24C101
+        /* 24C101 EmailDaemon, -[EDUbiquitousConversationManager performInitialSync].
+         * Load EDConversationRemoteKVSStorage (classref +0xa48) instead of
+         * EDConversationMultipleRemoteStorage (+0xa28). The latter also starts
+         * the CloudKit mirror, whose container setup aborts on this board. */
+        "dyld_shared_cache_arm64e.30,1c84f74,001545f9,002545f9",
+        /* WirelessRadioManagerd D3D04428-918F-333F-B03C-1CE52510C438.
+         * AppleBaseband is absent on marble. Its controller constructor throws
+         * before the caller can handle NULL. Take the daemon's own unavailable
+         * path at +0x18c58, leaving the other radio clients running. */
+        "WirelessRadioManagerd,18c50,a9900594,000080d2",
+#else
         /* 24B119 EmailDaemon. The CloudKit mirror aborts maild during
          * conversation flag import when the sandbox denies its SecTask
          * query. Select Mail's own EDConversationRemoteKVSStorage at the
          * EDConversationRemoteStorage construction site. Both stores use
          * initWithDelegate: and the same conversation change protocol. */
         "dyld_shared_cache_arm64e.30,333cf0,48e22f9000c543f922c8e595,48e22f9000d543f922c8e595",
+#endif
         // The kernel table holds 32 entries, including offline policy.
 #ifndef MARBLE_CACHE_24C101
         /* 24B119 PowerlogCore stores persistent monotonic dates beyond
