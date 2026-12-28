@@ -51,8 +51,6 @@ volatile int native_gpu_addon_stage = 0;
 volatile int native_gpu_addon_status = -1;
 volatile int native_gpu_addon2_stage = 0;
 volatile int native_gpu_addon2_status = -1;
-volatile int native_gpu_addon3_stage = 0;
-volatile int native_gpu_addon3_status = -1;
 volatile int marble_haptics_overlay_stage[2];
 volatile int marble_haptics_overlay_status[2];
 static void
@@ -538,14 +536,6 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
     printf("MarbleMetal: wallpaper mount=%d/%d\n", native_gpu_addon2_stage, native_gpu_addon2_status);
     if (native_gpu_addon2_status) return native_gpu_addon2_status;
     if (local_posters) marble_publish_posters(process, scratch);
-    static const char timing_source[] = "/private/var/ngpu/event-timing";
-    static const char timing_target[] = "/System/Library/EventTimingProfiles";
-    native_gpu_addon_mount(process, scratch, 0x400, timing_source, sizeof(timing_source),
-        timing_target, sizeof(timing_target),
-        "/System/Library/EventTimingProfiles/" MARBLE_TIMING_MODEL ".Default.plist",
-        "/System/Library/EventTimingProfiles/" MARBLE_UI_MODEL ".Default.plist",
-        &native_gpu_addon3_stage, &native_gpu_addon3_status);
-    printf("MarbleMetal: event timing mount=%d/%d\n", native_gpu_addon3_stage, native_gpu_addon3_status);
     uint32_t bluetooth = 0;
     PE_parse_boot_argn("bluetooth", &bluetooth, sizeof(bluetooth));
     if (bluetooth == 1) {
@@ -615,7 +605,6 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
     PE_parse_boot_argn("marble-haptics", &haptics, sizeof(haptics));
     if (haptics >= 2) {
         static const char hal[] = "/private/var/ngpu/haptics-hal";
-        static const char tunings[] = "/private/var/ngpu/haptics-tunings";
         // A union mount would expose the stock Bluetooth plug-in again.
         // The wired profile has its own complete HAL tree, including AirPlay.
         static const char wired[] = "/private/var/ngpu/wired-hal";
@@ -628,15 +617,8 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
             "/System/Library/Audio/Plug-Ins/HAL/MarbleHaptics.driver/Info.plist",
             &marble_haptics_overlay_stage[0], &marble_haptics_overlay_status[0]);
         if (marble_haptics_overlay_status[0]) return marble_haptics_overlay_status[0];
-        native_gpu_addon_mount(process, scratch, 0x400, tunings, sizeof(tunings),
-            "/Library/Audio/Tunings", sizeof("/Library/Audio/Tunings"),
-            "/Library/Audio/Tunings/" MARBLE_TIMING_MODEL "/Haptics/hapticengineconfig.plist",
-            "/Library/Audio/Tunings/" MARBLE_UI_MODEL "/Haptics/hapticengineconfig.plist",
-            &marble_haptics_overlay_stage[1], &marble_haptics_overlay_status[1]);
-        printf("MarbleHaptics: HAL overlay=%d/%d tunings=%d/%d\n",
-            marble_haptics_overlay_stage[0], marble_haptics_overlay_status[0],
-            marble_haptics_overlay_stage[1], marble_haptics_overlay_status[1]);
-        if (marble_haptics_overlay_status[1]) return marble_haptics_overlay_status[1];
+        printf("MarbleHaptics: HAL overlay=%d/%d\n",
+            marble_haptics_overlay_stage[0], marble_haptics_overlay_status[0]);
     }
     if (native_marble_video_start) native_marble_video_start();
     uint32_t modem = 0;
@@ -681,5 +663,5 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
             }
         }
     }
-    return native_gpu_addon3_status;
+    return 0;
 }

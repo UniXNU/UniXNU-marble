@@ -62,6 +62,24 @@ def manifest(raw):
     return raw
 
 
+def stored_chunks(image, chunk=CHUNK):
+    # Skip the pinned hole without allocating another copy of either disk.
+    gap = image.get('zero_extent')
+    with Path(image['source']).open('rb') as stream:
+        pos = 0
+        while pos < image['raw_bytes']:
+            count = min(chunk, image['raw_bytes'] - pos)
+            if gap and pos < gap['offset']:
+                count = min(count, gap['offset'] - pos)
+            if gap and pos == gap['offset']:
+                stream.seek(gap['length'], 1)
+            raw = stream.read(count)
+            if len(raw) != count:
+                raise ValueError('Short system image read')
+            yield pos, raw
+            pos += count
+
+
 def install(dev, folder, write):
     candidate = json.loads((OUTPUT/'image.json').read_text())
     images = json.loads((folder/'storage_images.json').read_text())
@@ -95,17 +113,34 @@ def install(dev, folder, write):
                 or struct.unpack_from('<Q', mail, 56)[0] not in (64 << 30, size)):
             raise ValueError('Installed Data identity differs')
     expected = SYSTEM['images']
-    hashes = [expected[k]['sha256'] for k in ('OS', 'Cryptex1,SystemOS')] + [candidate['ram_seed_sha256']]
+    hashes = [expected[k]['zero_extent']['packed_sha256'] for k in ('OS', 'Cryptex1,SystemOS')] + [candidate['ram_seed_sha256']]
     end = MIB
     for i, (image, name, h) in enumerate(zip(images, ['OS','SystemOS','KernelSeed'], hashes, strict=True)):
         at = 24 + i*128
         start, length = struct.unpack_from('<QQ', header, at+32)
         src = Path(image['source'])
+        original = expected[('OS', 'Cryptex1,SystemOS')[i]] if i < 2 else None
+        gap = original['zero_extent'] if original else None
+        record = struct.pack('<8sQQ', b'MRBLZ001', gap['offset'], gap['length']) if gap else bytes(24)
+        if (header[at+88:at+112] != record or image.get('zero_extent') != gap
+                or image['sha256'] != h or src.stat().st_size != length + (gap['length'] if gap else 0)
+                or digest(src) != (original['sha256'] if original else h)):
+            raise ValueError('Invalid source or zero extent for ' + name)
         if (header[at:at+32].split(b'\0')[0].decode() != name or image['name'] != name
                 or start != image['offset'] or length != image['raw_bytes'] or start < end
                 or start % 4096 or length % 4096 or start + length + 4*MIB > boundary
-                or header[at+56:at+88].hex() != h or src.stat().st_size != length or digest(src) != h):
+                or header[at+56:at+88].hex() != h):
             raise ValueError('Invalid system image ' + name)
+        if gap:
+            packed = hashlib.sha256()
+            restored = hashlib.sha256()
+            for offset, raw in stored_chunks(image, 4*MIB):
+                if offset == gap['offset']:
+                    restored.update(bytes(gap['length']))
+                packed.update(raw)
+                restored.update(raw)
+            if packed.hexdigest() != h or restored.hexdigest() != original['sha256']:
+                raise ValueError('Lossless system reconstruction failed for ' + name)
         end = start + length
     with src.open('rb') as stream:
         stream.seek(-MIB, 2)
@@ -120,15 +155,22 @@ def install(dev, folder, write):
     header[4064:] = hashlib.sha256(header[:4064]).digest()
     for image, h in zip(images, hashes):
         start = image['offset']
-        with Path(image['source']).open('rb') as stream:
-            while raw := stream.read(CHUNK):
-                pos = start + stream.tell() - len(raw)
-                checksum = hashlib.sha256(raw).hexdigest()
-                if done.get(str(pos)) != checksum:
-                    dev.write(pos, raw, boundary)
-                done[str(pos)] = checksum
-                save(progress, dict(key=key, chunks=done))
-                print(image['name'], stream.tell(), '/', image['raw_bytes'], flush=True)
+        for offset, raw in stored_chunks(image):
+            pos = start + offset
+            checksum = hashlib.sha256(raw).hexdigest()
+            if done.get(str(pos)) != checksum:
+                dev.write(pos, raw, boundary)
+            done[str(pos)] = checksum
+            save(progress, dict(key=key, chunks=done))
+            print(image['name'], offset + len(raw), '/', image['raw_bytes'], flush=True)
+        actual = dev.shell(f'dd if={BLOCK} bs=4194304 skip={start} count={image["raw_bytes"]} '
+                           'iflag=skip_bytes,count_bytes status=none | sha256sum').split()[0]
+        if actual != h:
+            # Never trust the resume ledger for a failed window.
+            done = {k: v for k, v in done.items() if not start <= int(k) < start + image['raw_bytes']}
+            save(progress, dict(key=key, chunks=done))
+            raise ValueError('Window readback mismatch: ' + image['name'])
+        print('Verified on device:', image['name'], flush=True)
     if dev.page(boundary) != data or dev.page(0) != old:
         raise ValueError('Data or manifest changed during installation')
     dev.write(0, header, boundary)

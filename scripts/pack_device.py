@@ -35,27 +35,7 @@ def original_apple_adt(root, profile):
         data = decoded.read_bytes()
     tree, end = read_adt(data)
     if end != len(data) or tree[0]['model'].rstrip(b'\0').decode() != profile['ipsw']['product']:
-        raise ValueError('Apple device tree identity differs from iPhone12,1')
-    return tree
-
-
-def ui_identity_adt(identity, output):
-    sys.path.insert(0, str(DEVICE / 'shared/source/scripts'))
-    from unixnu.ipsw import im4p_payload
-    path = WORKSPACE / identity['device_tree']
-    if digest(path) != identity['device_tree_sha256']:
-        raise ValueError('UI identity device tree differs from the pinned device reference')
-    data = im4p_payload(path.read_bytes())
-    if data.startswith((b'bvx2', b'bvxn', b'bvx-')):
-        packed, decoded = output/'ui-identity.lzfse', output/'ui-identity.adt'
-        packed.write_bytes(data)
-        subprocess.run(['/usr/bin/compression_tool', '-decode', '-a', 'lzfse', '-i', str(packed),
-                        '-o', str(decoded)], check=True)
-        data = decoded.read_bytes()
-    tree, end = read_adt(data)
-    expected_model = identity.get('device_tree_product', identity['product'])
-    if end != len(data) or tree[0]['model'].rstrip(b'\0').decode() != expected_model:
-        raise ValueError('UI identity model differs from the selected device tree')
+        raise ValueError('Apple device tree identity differs from the selected product')
     return tree
 
 
@@ -105,6 +85,8 @@ def storage_manifest(images, destination):
         header[at:at + len(name)] = name
         struct.pack_into('<QQII', header, at + 32, cursor, image['raw_bytes'], 512, 1)
         header[at + 56:at + 88] = bytes.fromhex(image['sha256'])
+        if gap := image.get('zero_extent'):
+            struct.pack_into('<8sQQ', header, at + 88, b'MRBLZ001', gap['offset'], gap['length'])
         cursor = (cursor + image['raw_bytes'] + (1 << 20) - 1) & -(1 << 20)
     struct.pack_into('<Q', header, 16, cursor)
     header[4064:] = hashlib.sha256(header[:4064]).digest()
@@ -163,22 +145,27 @@ def pack(kernel, runtime_dir, destination):
     require_cellular(runtime, native)
     arguments = ' '.join(board['payload']['kernel_args'])
     window = kernel_window(kernel, dsp, metadata, arguments, out / 'KernelSeed.bin', slpi)
-    source_images = SYSTEM
+    profile['root'] = {}
     target = SYSTEM['version']
     profile['ipsw'].update(build=SYSTEM['build'], version=target, sha256=SYSTEM['sha256'])
     for name, component in [('os', 'OS'), ('systemos', 'Cryptex1,SystemOS')]:
-        image = source_images['images'][component]
+        image = SYSTEM['images'][component]
         profile['root'][name + '_volume_uuid'] = image['volume_uuid']
         profile['root'][name + '_image_sha256'] = image['sha256']
     board['payload']['adt']['root_match_volume_uuid'] = profile['root']['os_volume_uuid']
     images = []
     for name, component in [('OS', 'OS'), ('SystemOS', 'Cryptex1,SystemOS')]:
-        item = source_images['images'][component]
+        item = SYSTEM['images'][component]
         path = root / item['path']
         if digest(path) != item['sha256']:
             raise ValueError('System disk differs from its source record: ' + name)
-        images.append(dict(name=name, source=str(path), format='raw', raw_bytes=path.stat().st_size,
-                           sha256=item['sha256']))
+        gap = item['zero_extent']
+        stored = item['bytes'] - gap['length']
+        if (path.stat().st_size != item['bytes'] or not 0 < gap['offset'] <= stored
+                or not 0 < gap['length'] <= stored or (gap['offset'] | gap['length']) % 4096):
+            raise ValueError(f'Invalid zero extent for {name}')
+        images.append(dict(name=name, source=str(path), format='zero-extent', raw_bytes=stored,
+                           zero_extent=gap, sha256=gap['packed_sha256']))
     images.append(dict(name='KernelSeed', source=str(window), format='raw', raw_bytes=window.stat().st_size,
                        sha256=digest(window)))
     total = storage_manifest(images, out)
@@ -219,8 +206,20 @@ def pack(kernel, runtime_dir, destination):
                    data=False, trust=True, addon=True)
     tree, _ = read_adt(adt)
     apple = original_apple_adt(root, profile)
-    apple_product = next(node[0] for node in apple[1] if node[0]['name'] == b'product\0')
-    product = next(node[0] for node in tree[1] if node[0]['name'] == b'product\0')
+    apple_product, apple_children = next(node for node in apple[1] if node[0]['name'] == b'product\0')
+    product, children = next(node for node in tree[1] if node[0]['name'] == b'product\0')
+    # As on fuxi, VirtualAudio resolves the AID tuning directory through
+    # /product/audio. Copy only the selector, not the Apple amp calibration.
+    acoustic = next((p.get('acoustic-id') for p, _ in apple_children
+                     if p['name'] == b'audio\0'), None)
+    if acoustic is not None:
+        if len(acoustic) != 4:
+            raise ValueError('Invalid Apple acoustic-id')
+        audio = next((p for p, _ in children if p['name'] == b'audio\0'), None)
+        if audio is None:
+            audio = {'name': b'audio\0'}
+            children.append((audio, []))
+        audio['acoustic-id'] = acoustic
     # MobileGestalt maps this opaque identifier to its native product enum.
     # VirtualAudio uses that enum to construct the target OS routing database
     # and actuator settings independently of the advertised UI geometry.
@@ -228,11 +227,12 @@ def pack(kernel, runtime_dir, destination):
         raise ValueError('Target Apple device tree requires its native product-id')
     product['product-id'] = apple_product['product-id']
     identity_profile = profile['ui_identity']
-    if identity_profile['product'] == profile['ipsw']['product']:
-        identity_tree = apple
-    else:
-        identity_tree = ui_identity_adt(identity_profile, out)
-    identity_product = next(node[0] for node in identity_tree[1] if node[0]['name'] == b'product\0')
+    if (identity_profile['product'] != profile['ipsw']['product']
+            or apple[0]['target-type'].rstrip(b'\0').decode() != identity_profile['target_type']
+            or apple[0]['compatible'].split(b'\0')[0].decode() != identity_profile['hardware_model']):
+        raise ValueError('UI identity must match the system device tree')
+    product['jetsam-properties-product-type'] = apple_product.get(
+        'jetsam-properties-product-type', apple[0]['target-type'])
     identity_keys = ('product-name', 'product-description', 'artwork-device-idiom',
                      'artwork-device-subtype', 'artwork-scale-factor', 'artwork-display-gamut',
                      'compatible-device-fallback', 'thin-bezel', 'large-format-phone',
@@ -240,8 +240,8 @@ def pack(kernel, runtime_dir, destination):
                      'oled-display', 'udid-version')
     for key in identity_keys:
         product.pop(key, None)
-        if key in identity_product:
-            product[key] = identity_product[key]
+        if key in apple_product:
+            product[key] = apple_product[key]
     product['product-name'] = identity_profile['name'].encode() + b'\0'
     product['product-description'] = identity_profile['name'].encode() + b'\0'
     tree[0]['model'] = identity_profile['product'].encode() + b'\0'

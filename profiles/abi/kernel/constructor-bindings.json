@@ -1,85 +1,85 @@
 {
   "build": "24B119",
-  "kernelcache_sha256": "8cc8eccc429aa95397aef0ffe64b226e71b014d84190c1e3f84cf5c270a6e6bc",
+  "kernelcache_sha256": "81d0d980adc3d05bbcfb013f2d2e676ef0ceea1974f664dc4f9d59c6dc01a254",
   "classes": {
     "IOWatchdog": {
-      "address": "0xfffffff00834d85c",
+      "address": "0xfffffff008531bec",
       "symbol": "__ZN10IOWatchdogC2EPK11OSMetaClass",
       "bundle": "com.apple.driver.AppleARMWatchdogTimer",
-      "vtable": "0xfffffff007d00c70",
+      "vtable": "0xfffffff007e25398",
       "instance_size": 248,
-      "bytes": "5f2403d57f2303d5fd7bbfa9fd0300914208009490cdfff010c2319110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
-      "sha256": "9c6f545ca4cfa7f5416ab15a032d47d8a875190ed0a633a85a01bc1cad395c00",
-      "parent_call": "0xfffffff00834f974",
+      "bytes": "5f2403d57f2303d5fd7bbfa9fd03009142080094b0c7ff9010620e9110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
+      "sha256": "c5b3c68d5f76c139dfc7d534cbd2d3ab0c3460dde61fa4baae9a6c466d43b8dc",
+      "parent_call": "0xfffffff008533d04",
       "got_bindings": [],
       "instructions": [
         {
-          "pc": "0xfffffff00834d85c",
+          "pc": "0xfffffff008531bec",
           "mnemonic": "bti",
           "operands": "c"
         },
         {
-          "pc": "0xfffffff00834d860",
+          "pc": "0xfffffff008531bf0",
           "mnemonic": "pacibsp",
           "operands": ""
         },
         {
-          "pc": "0xfffffff00834d864",
+          "pc": "0xfffffff008531bf4",
           "mnemonic": "stp",
           "operands": "x29, x30, [sp, #-0x10]!"
         },
         {
-          "pc": "0xfffffff00834d868",
+          "pc": "0xfffffff008531bf8",
           "mnemonic": "mov",
           "operands": "x29, sp"
         },
         {
-          "pc": "0xfffffff00834d86c",
+          "pc": "0xfffffff008531bfc",
           "mnemonic": "bl",
-          "operands": "#0xfffffff00834f974"
+          "operands": "#0xfffffff008533d04"
         },
         {
-          "pc": "0xfffffff00834d870",
+          "pc": "0xfffffff008531c00",
           "mnemonic": "adrp",
-          "operands": "x16, #0xfffffff007d00000"
+          "operands": "x16, #0xfffffff007e25000"
         },
         {
-          "pc": "0xfffffff00834d874",
+          "pc": "0xfffffff008531c04",
           "mnemonic": "add",
-          "operands": "x16, x16, #0xc70"
+          "operands": "x16, x16, #0x398"
         },
         {
-          "pc": "0xfffffff00834d878",
+          "pc": "0xfffffff008531c08",
           "mnemonic": "add",
           "operands": "x16, x16, #0x10"
         },
         {
-          "pc": "0xfffffff00834d87c",
+          "pc": "0xfffffff008531c0c",
           "mnemonic": "mov",
           "operands": "x17, x0"
         },
         {
-          "pc": "0xfffffff00834d880",
+          "pc": "0xfffffff008531c10",
           "mnemonic": "movk",
           "operands": "x17, #0xcda1, lsl #48"
         },
         {
-          "pc": "0xfffffff00834d884",
+          "pc": "0xfffffff008531c14",
           "mnemonic": "pacda",
           "operands": "x16, x17"
         },
         {
-          "pc": "0xfffffff00834d888",
+          "pc": "0xfffffff008531c18",
           "mnemonic": "str",
           "operands": "x16, [x0]"
         },
         {
-          "pc": "0xfffffff00834d88c",
+          "pc": "0xfffffff008531c1c",
           "mnemonic": "ldp",
           "operands": "x29, x30, [sp], #0x10"
         },
         {
-          "pc": "0xfffffff00834d890",
+          "pc": "0xfffffff008531c20",
           "mnemonic": "retab",
           "operands": ""
         }
@@ -87,120 +87,120 @@
       "status": "verified"
     },
     "IOHIDDevice": {
-      "address": "0xfffffff0099c87a4",
+      "address": "0xfffffff009e11024",
       "symbol": "__ZN11IOHIDDeviceC2EPK11OSMetaClass",
       "bundle": "com.apple.iokit.IOHIDFamily",
-      "vtable": "0xfffffff008011f38",
+      "vtable": "0xfffffff0081a0718",
       "instance_size": 208,
-      "bytes": "5f2403d57f2303d5fd7bbfa9fd030091e2bd01945032ffb010e23c9110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
-      "sha256": "044fefa4c98d61e8c096b5791ef6acaa52707912289dcbef44e826670f391c22",
-      "parent_call": "0xfffffff009a37f3c",
+      "bytes": "5f2403d57f2303d5fd7bbfa9fd030091e2bd0194701cfff010621c9110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
+      "sha256": "61e826ec8452e37f77e1f5060201f99e67e3c84951d9d37b6efdac376ee7c113",
+      "parent_call": "0xfffffff009e807bc",
       "got_bindings": [
         {
-          "site": "0xfffffff007ca5238",
-          "target": "0xfffffff0099c87a4"
+          "site": "0xfffffff007dc9238",
+          "target": "0xfffffff009e11024"
         },
         {
-          "site": "0xfffffff007d39478",
-          "target": "0xfffffff0099c87a4"
+          "site": "0xfffffff007e824d0",
+          "target": "0xfffffff009e11024"
         },
         {
-          "site": "0xfffffff007dcb880",
-          "target": "0xfffffff0099c87a4"
+          "site": "0xfffffff007f09fb0",
+          "target": "0xfffffff009e11024"
         },
         {
-          "site": "0xfffffff007e06e70",
-          "target": "0xfffffff0099c87a4"
+          "site": "0xfffffff007f55fe8",
+          "target": "0xfffffff009e11024"
         },
         {
-          "site": "0xfffffff007ecbc90",
-          "target": "0xfffffff0099c87a4"
+          "site": "0xfffffff0080221c0",
+          "target": "0xfffffff009e11024"
         },
         {
-          "site": "0xfffffff007f11580",
-          "target": "0xfffffff0099c87a4"
+          "site": "0xfffffff008092058",
+          "target": "0xfffffff009e11024"
         },
         {
-          "site": "0xfffffff007fe3d10",
-          "target": "0xfffffff0099c87a4"
+          "site": "0xfffffff00815f618",
+          "target": "0xfffffff009e11024"
         },
         {
-          "site": "0xfffffff008028ba0",
-          "target": "0xfffffff0099c87a4"
+          "site": "0xfffffff0081b7380",
+          "target": "0xfffffff009e11024"
         },
         {
-          "site": "0xfffffff0080b9338",
-          "target": "0xfffffff0099c87a4"
+          "site": "0xfffffff008272680",
+          "target": "0xfffffff009e11024"
         }
       ],
       "instructions": [
         {
-          "pc": "0xfffffff0099c87a4",
+          "pc": "0xfffffff009e11024",
           "mnemonic": "bti",
           "operands": "c"
         },
         {
-          "pc": "0xfffffff0099c87a8",
+          "pc": "0xfffffff009e11028",
           "mnemonic": "pacibsp",
           "operands": ""
         },
         {
-          "pc": "0xfffffff0099c87ac",
+          "pc": "0xfffffff009e1102c",
           "mnemonic": "stp",
           "operands": "x29, x30, [sp, #-0x10]!"
         },
         {
-          "pc": "0xfffffff0099c87b0",
+          "pc": "0xfffffff009e11030",
           "mnemonic": "mov",
           "operands": "x29, sp"
         },
         {
-          "pc": "0xfffffff0099c87b4",
+          "pc": "0xfffffff009e11034",
           "mnemonic": "bl",
-          "operands": "#0xfffffff009a37f3c"
+          "operands": "#0xfffffff009e807bc"
         },
         {
-          "pc": "0xfffffff0099c87b8",
+          "pc": "0xfffffff009e11038",
           "mnemonic": "adrp",
-          "operands": "x16, #0xfffffff008011000"
+          "operands": "x16, #0xfffffff0081a0000"
         },
         {
-          "pc": "0xfffffff0099c87bc",
+          "pc": "0xfffffff009e1103c",
           "mnemonic": "add",
-          "operands": "x16, x16, #0xf38"
+          "operands": "x16, x16, #0x718"
         },
         {
-          "pc": "0xfffffff0099c87c0",
+          "pc": "0xfffffff009e11040",
           "mnemonic": "add",
           "operands": "x16, x16, #0x10"
         },
         {
-          "pc": "0xfffffff0099c87c4",
+          "pc": "0xfffffff009e11044",
           "mnemonic": "mov",
           "operands": "x17, x0"
         },
         {
-          "pc": "0xfffffff0099c87c8",
+          "pc": "0xfffffff009e11048",
           "mnemonic": "movk",
           "operands": "x17, #0xcda1, lsl #48"
         },
         {
-          "pc": "0xfffffff0099c87cc",
+          "pc": "0xfffffff009e1104c",
           "mnemonic": "pacda",
           "operands": "x16, x17"
         },
         {
-          "pc": "0xfffffff0099c87d0",
+          "pc": "0xfffffff009e11050",
           "mnemonic": "str",
           "operands": "x16, [x0]"
         },
         {
-          "pc": "0xfffffff0099c87d4",
+          "pc": "0xfffffff009e11054",
           "mnemonic": "ldp",
           "operands": "x29, x30, [sp], #0x10"
         },
         {
-          "pc": "0xfffffff0099c87d8",
+          "pc": "0xfffffff009e11058",
           "mnemonic": "retab",
           "operands": ""
         }
@@ -208,88 +208,88 @@
       "status": "verified"
     },
     "AppleUSBXDCI": {
-      "address": "0xfffffff009c8587c",
+      "address": "0xfffffff00a2b421c",
       "symbol": "__ZN12AppleUSBXDCIC2EPK11OSMetaClass",
       "bundle": "com.apple.driver.AppleUSBXDCI",
-      "vtable": "0xfffffff008088128",
+      "vtable": "0xfffffff008240ce8",
       "instance_size": 9808,
-      "bytes": "5f2403d57f2303d5fd7bbfa9fd030091a47200941020fff010a2049110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
-      "sha256": "716645799efcea958876cb95811341255e93313cb35c0d2d813ef46586ae292e",
-      "parent_call": "0xfffffff009ca231c",
+      "bytes": "5f2403d57f2303d5fd7bbfa9fd030091a472009470fcfe9010a2339110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
+      "sha256": "9b9de7a0fd8f62ac4487765d9380e7810dd87e5424e1e950225925361919bd0b",
+      "parent_call": "0xfffffff00a2d0cbc",
       "got_bindings": [
         {
-          "site": "0xfffffff008091c50",
-          "target": "0xfffffff009c8587c"
+          "site": "0xfffffff00824a810",
+          "target": "0xfffffff00a2b421c"
         }
       ],
       "instructions": [
         {
-          "pc": "0xfffffff009c8587c",
+          "pc": "0xfffffff00a2b421c",
           "mnemonic": "bti",
           "operands": "c"
         },
         {
-          "pc": "0xfffffff009c85880",
+          "pc": "0xfffffff00a2b4220",
           "mnemonic": "pacibsp",
           "operands": ""
         },
         {
-          "pc": "0xfffffff009c85884",
+          "pc": "0xfffffff00a2b4224",
           "mnemonic": "stp",
           "operands": "x29, x30, [sp, #-0x10]!"
         },
         {
-          "pc": "0xfffffff009c85888",
+          "pc": "0xfffffff00a2b4228",
           "mnemonic": "mov",
           "operands": "x29, sp"
         },
         {
-          "pc": "0xfffffff009c8588c",
+          "pc": "0xfffffff00a2b422c",
           "mnemonic": "bl",
-          "operands": "#0xfffffff009ca231c"
+          "operands": "#0xfffffff00a2d0cbc"
         },
         {
-          "pc": "0xfffffff009c85890",
+          "pc": "0xfffffff00a2b4230",
           "mnemonic": "adrp",
-          "operands": "x16, #0xfffffff008088000"
+          "operands": "x16, #0xfffffff008240000"
         },
         {
-          "pc": "0xfffffff009c85894",
+          "pc": "0xfffffff00a2b4234",
           "mnemonic": "add",
-          "operands": "x16, x16, #0x128"
+          "operands": "x16, x16, #0xce8"
         },
         {
-          "pc": "0xfffffff009c85898",
+          "pc": "0xfffffff00a2b4238",
           "mnemonic": "add",
           "operands": "x16, x16, #0x10"
         },
         {
-          "pc": "0xfffffff009c8589c",
+          "pc": "0xfffffff00a2b423c",
           "mnemonic": "mov",
           "operands": "x17, x0"
         },
         {
-          "pc": "0xfffffff009c858a0",
+          "pc": "0xfffffff00a2b4240",
           "mnemonic": "movk",
           "operands": "x17, #0xcda1, lsl #48"
         },
         {
-          "pc": "0xfffffff009c858a4",
+          "pc": "0xfffffff00a2b4244",
           "mnemonic": "pacda",
           "operands": "x16, x17"
         },
         {
-          "pc": "0xfffffff009c858a8",
+          "pc": "0xfffffff00a2b4248",
           "mnemonic": "str",
           "operands": "x16, [x0]"
         },
         {
-          "pc": "0xfffffff009c858ac",
+          "pc": "0xfffffff00a2b424c",
           "mnemonic": "ldp",
           "operands": "x29, x30, [sp], #0x10"
         },
         {
-          "pc": "0xfffffff009c858b0",
+          "pc": "0xfffffff00a2b4250",
           "mnemonic": "retab",
           "operands": ""
         }
@@ -297,88 +297,88 @@
       "status": "verified"
     },
     "IOAESAccelerator": {
-      "address": "0xfffffff009917fe4",
+      "address": "0xfffffff009d033b4",
       "symbol": "__ZN16IOAESAcceleratorC2EPK11OSMetaClass",
       "bundle": "com.apple.iokit.IOCryptoAcceleratorFamily",
-      "vtable": "0xfffffff007fedf58",
+      "vtable": "0xfffffff008169860",
       "instance_size": 288,
-      "bytes": "5f2403d57f2303d5fd7bbfa9fd030091bf0b0094b036ffd010623d9110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
-      "sha256": "1aeaef5fe7d39871da52b2e0082f3e5371c2545722ce97c10a21e62eee4579ea",
-      "parent_call": "0xfffffff00991aef0",
+      "bytes": "5f2403d57f2303d5fd7bbfa9fd030091bf0b00943023ffd01082219110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
+      "sha256": "a65880630dc72ab8ba728000b9e423de4670e5a8b716ceb045e447155c15105a",
+      "parent_call": "0xfffffff009d062c0",
       "got_bindings": [
         {
-          "site": "0xfffffff007ed2130",
-          "target": "0xfffffff009917fe4"
+          "site": "0xfffffff008034ab8",
+          "target": "0xfffffff009d033b4"
         }
       ],
       "instructions": [
         {
-          "pc": "0xfffffff009917fe4",
+          "pc": "0xfffffff009d033b4",
           "mnemonic": "bti",
           "operands": "c"
         },
         {
-          "pc": "0xfffffff009917fe8",
+          "pc": "0xfffffff009d033b8",
           "mnemonic": "pacibsp",
           "operands": ""
         },
         {
-          "pc": "0xfffffff009917fec",
+          "pc": "0xfffffff009d033bc",
           "mnemonic": "stp",
           "operands": "x29, x30, [sp, #-0x10]!"
         },
         {
-          "pc": "0xfffffff009917ff0",
+          "pc": "0xfffffff009d033c0",
           "mnemonic": "mov",
           "operands": "x29, sp"
         },
         {
-          "pc": "0xfffffff009917ff4",
+          "pc": "0xfffffff009d033c4",
           "mnemonic": "bl",
-          "operands": "#0xfffffff00991aef0"
+          "operands": "#0xfffffff009d062c0"
         },
         {
-          "pc": "0xfffffff009917ff8",
+          "pc": "0xfffffff009d033c8",
           "mnemonic": "adrp",
-          "operands": "x16, #0xfffffff007fed000"
+          "operands": "x16, #0xfffffff008169000"
         },
         {
-          "pc": "0xfffffff009917ffc",
+          "pc": "0xfffffff009d033cc",
           "mnemonic": "add",
-          "operands": "x16, x16, #0xf58"
+          "operands": "x16, x16, #0x860"
         },
         {
-          "pc": "0xfffffff009918000",
+          "pc": "0xfffffff009d033d0",
           "mnemonic": "add",
           "operands": "x16, x16, #0x10"
         },
         {
-          "pc": "0xfffffff009918004",
+          "pc": "0xfffffff009d033d4",
           "mnemonic": "mov",
           "operands": "x17, x0"
         },
         {
-          "pc": "0xfffffff009918008",
+          "pc": "0xfffffff009d033d8",
           "mnemonic": "movk",
           "operands": "x17, #0xcda1, lsl #48"
         },
         {
-          "pc": "0xfffffff00991800c",
+          "pc": "0xfffffff009d033dc",
           "mnemonic": "pacda",
           "operands": "x16, x17"
         },
         {
-          "pc": "0xfffffff009918010",
+          "pc": "0xfffffff009d033e0",
           "mnemonic": "str",
           "operands": "x16, [x0]"
         },
         {
-          "pc": "0xfffffff009918014",
+          "pc": "0xfffffff009d033e4",
           "mnemonic": "ldp",
           "operands": "x29, x30, [sp], #0x10"
         },
         {
-          "pc": "0xfffffff009918018",
+          "pc": "0xfffffff009d033e8",
           "mnemonic": "retab",
           "operands": ""
         }
@@ -386,88 +386,83 @@
       "status": "verified"
     },
     "IOMobileFramebufferLegacy": {
-      "address": "0xfffffff009a7039c",
+      "address": "0xfffffff009ee4a4c",
       "symbol": "__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass",
       "bundle": "com.apple.iokit.IOMobileGraphicsFamily",
-      "vtable": "0xfffffff00802e730",
+      "vtable": "0xfffffff0081c0070",
       "instance_size": 7648,
-      "bytes": "5f2403d57f2303d5fd7bbfa9fd03009140e3ff97f02dffd010c21c9110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
-      "sha256": "7f435cf7235b2fea42b15891a16cdb31e90175cafc2d3c8efde00c2e5668e4e2",
-      "parent_call": "0xfffffff009a690ac",
-      "got_bindings": [
-        {
-          "site": "0xfffffff007e98c30",
-          "target": "0xfffffff009a7039c"
-        }
-      ],
+      "bytes": "5f2403d57f2303d5fd7bbfa9fd03009140e3ff97f016ff9010c2019110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
+      "sha256": "3c5626aea4dfa9222292b4c05a926886cef5f3933b5c2af3a8af96cabdf24d8c",
+      "parent_call": "0xfffffff009edd75c",
+      "got_bindings": [],
       "instructions": [
         {
-          "pc": "0xfffffff009a7039c",
+          "pc": "0xfffffff009ee4a4c",
           "mnemonic": "bti",
           "operands": "c"
         },
         {
-          "pc": "0xfffffff009a703a0",
+          "pc": "0xfffffff009ee4a50",
           "mnemonic": "pacibsp",
           "operands": ""
         },
         {
-          "pc": "0xfffffff009a703a4",
+          "pc": "0xfffffff009ee4a54",
           "mnemonic": "stp",
           "operands": "x29, x30, [sp, #-0x10]!"
         },
         {
-          "pc": "0xfffffff009a703a8",
+          "pc": "0xfffffff009ee4a58",
           "mnemonic": "mov",
           "operands": "x29, sp"
         },
         {
-          "pc": "0xfffffff009a703ac",
+          "pc": "0xfffffff009ee4a5c",
           "mnemonic": "bl",
-          "operands": "#0xfffffff009a690ac"
+          "operands": "#0xfffffff009edd75c"
         },
         {
-          "pc": "0xfffffff009a703b0",
+          "pc": "0xfffffff009ee4a60",
           "mnemonic": "adrp",
-          "operands": "x16, #0xfffffff00802e000"
+          "operands": "x16, #0xfffffff0081c0000"
         },
         {
-          "pc": "0xfffffff009a703b4",
+          "pc": "0xfffffff009ee4a64",
           "mnemonic": "add",
-          "operands": "x16, x16, #0x730"
+          "operands": "x16, x16, #0x70"
         },
         {
-          "pc": "0xfffffff009a703b8",
+          "pc": "0xfffffff009ee4a68",
           "mnemonic": "add",
           "operands": "x16, x16, #0x10"
         },
         {
-          "pc": "0xfffffff009a703bc",
+          "pc": "0xfffffff009ee4a6c",
           "mnemonic": "mov",
           "operands": "x17, x0"
         },
         {
-          "pc": "0xfffffff009a703c0",
+          "pc": "0xfffffff009ee4a70",
           "mnemonic": "movk",
           "operands": "x17, #0xcda1, lsl #48"
         },
         {
-          "pc": "0xfffffff009a703c4",
+          "pc": "0xfffffff009ee4a74",
           "mnemonic": "pacda",
           "operands": "x16, x17"
         },
         {
-          "pc": "0xfffffff009a703c8",
+          "pc": "0xfffffff009ee4a78",
           "mnemonic": "str",
           "operands": "x16, [x0]"
         },
         {
-          "pc": "0xfffffff009a703cc",
+          "pc": "0xfffffff009ee4a7c",
           "mnemonic": "ldp",
           "operands": "x29, x30, [sp], #0x10"
         },
         {
-          "pc": "0xfffffff009a703d0",
+          "pc": "0xfffffff009ee4a80",
           "mnemonic": "retab",
           "operands": ""
         }
@@ -475,91 +470,91 @@
       "status": "verified"
     },
     "IOAcceleratorES": {
-      "address": "0xfffffff009960958",
+      "address": "0xfffffff009da91e8",
       "symbol": "__ZN15IOAcceleratorESC2EPK11OSMetaClass",
       "bundle": "com.apple.iokit.IOGPUFamily",
-      "vtable": "0xfffffff007ff7d20",
+      "vtable": "0xfffffff008186500",
       "instance_size": 136,
-      "bytes": "5f2403d57f2303d5fd7bbfa9fd030091294e0094b034fff01082349110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
-      "sha256": "1e40bc68fb53ad4b00b92cc0febdf60f0a78a3ca46bc2618f40ccd02a7b4500f",
-      "parent_call": "0xfffffff00997420c",
+      "bytes": "5f2403d57f2303d5fd7bbfa9fd030091294e0094f01effb01002149110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
+      "sha256": "a8c72f439f63afb3e0ade07bffe0e2da2afbccd656b53169dea7da9b6ef31738",
+      "parent_call": "0xfffffff009dbca9c",
       "got_bindings": [],
       "instructions": [
         {
-          "pc": "0xfffffff009960958",
+          "pc": "0xfffffff009da91e8",
           "mnemonic": "bti",
           "operands": "c"
         },
         {
-          "pc": "0xfffffff00996095c",
+          "pc": "0xfffffff009da91ec",
           "mnemonic": "pacibsp",
           "operands": ""
         },
         {
-          "pc": "0xfffffff009960960",
+          "pc": "0xfffffff009da91f0",
           "mnemonic": "stp",
           "operands": "x29, x30, [sp, #-0x10]!"
         },
         {
-          "pc": "0xfffffff009960964",
+          "pc": "0xfffffff009da91f4",
           "mnemonic": "mov",
           "operands": "x29, sp"
         },
         {
-          "pc": "0xfffffff009960968",
+          "pc": "0xfffffff009da91f8",
           "mnemonic": "bl",
-          "operands": "#0xfffffff00997420c"
+          "operands": "#0xfffffff009dbca9c"
         },
         {
-          "pc": "0xfffffff00996096c",
+          "pc": "0xfffffff009da91fc",
           "mnemonic": "adrp",
-          "operands": "x16, #0xfffffff007ff7000"
+          "operands": "x16, #0xfffffff008186000"
         },
         {
-          "pc": "0xfffffff009960970",
+          "pc": "0xfffffff009da9200",
           "mnemonic": "add",
-          "operands": "x16, x16, #0xd20"
+          "operands": "x16, x16, #0x500"
         },
         {
-          "pc": "0xfffffff009960974",
+          "pc": "0xfffffff009da9204",
           "mnemonic": "add",
           "operands": "x16, x16, #0x10"
         },
         {
-          "pc": "0xfffffff009960978",
+          "pc": "0xfffffff009da9208",
           "mnemonic": "mov",
           "operands": "x17, x0"
         },
         {
-          "pc": "0xfffffff00996097c",
+          "pc": "0xfffffff009da920c",
           "mnemonic": "movk",
           "operands": "x17, #0xcda1, lsl #48"
         },
         {
-          "pc": "0xfffffff009960980",
+          "pc": "0xfffffff009da9210",
           "mnemonic": "pacda",
           "operands": "x16, x17"
         },
         {
-          "pc": "0xfffffff009960984",
+          "pc": "0xfffffff009da9214",
           "mnemonic": "str",
           "operands": "x16, [x0]"
         },
         {
-          "pc": "0xfffffff009960988",
+          "pc": "0xfffffff009da9218",
           "mnemonic": "ldp",
           "operands": "x29, x30, [sp], #0x10"
         },
         {
-          "pc": "0xfffffff00996098c",
+          "pc": "0xfffffff009da921c",
           "mnemonic": "retab",
           "operands": ""
         }
       ],
       "status": "verified",
       "equivalent_twin": {
-        "address": "0xfffffff009960990",
-        "bytes": "5f2403d57f2303d5fd7bbfa9fd0300911b4e0094b034fff01082349110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
+        "address": "0xfffffff009da9220",
+        "bytes": "5f2403d57f2303d5fd7bbfa9fd0300911b4e0094f01effb01002149110420091f10300aa31b4f9f2300ac1da100000f9fd7bc1a8ff0f5fd6",
         "reason": "complete 14-instruction bodies have identical decoded operations and the same parent call; both receive the metaclass argument in x1"
       }
     }

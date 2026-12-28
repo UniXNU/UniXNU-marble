@@ -1,0 +1,8 @@
+{
+  "kernelcache_sha256": "81d0d980adc3d05bbcfb013f2d2e676ef0ceea1974f664dc4f9d59c6dc01a254",
+  "bindings": {
+    "__ZN15IOAcceleratorES10gMetaClassE": "0xfffffff00b4e8ec8",
+    "__ZN15IOAcceleratorESC2EPK11OSMetaClass": "0xfffffff009da91e8",
+    "__ZN15IOAcceleratorESD2Ev": "0xfffffff009da9260"
+  }
+}

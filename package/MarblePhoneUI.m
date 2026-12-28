@@ -63,11 +63,20 @@ static void installDisableHardwareSurfaceRotation(const struct mach_header *head
     if (!matched) return;
     const uint32_t *helper = (const uint32_t *)((uintptr_t)0x18438890cULL + (uintptr_t)slide);
     const uint32_t *callSite = (const uint32_t *)((uintptr_t)0x18438a5dcULL + (uintptr_t)slide);
-    if (helper[0] != 0x90335e48u || helper[1] != 0xf943ed08u ||
+    // The two 24C101 caches share a UUID and text addresses. Match both
+    // ADRPs before selecting the cache-specific page containing the globals.
+    uintptr_t page;
+    if (helper[0] == 0x90335e48u && helper[6] == 0x90335e49u)
+        page = 0x1eaf50000ULL; // N104
+    else if (helper[0] == 0x903364a8u && helper[6] == 0x903364a9u)
+        page = 0x1eb01c000ULL; // D83
+    else return;
+    page += (uintptr_t)slide;
+    if (helper[1] != 0xf943ed08u ||
         helper[7] != 0x395f8129u || helper[8] != 0x0a280128u ||
         *callSite != 0x97fff8ccu) return;
-    volatile uint8_t *fbcFlag = (volatile uint8_t *)((uintptr_t)0x1eaf507e0ULL + (uintptr_t)slide);
-    volatile int64_t *fbcOnce = (volatile int64_t *)((uintptr_t)0x1eaf507d8ULL + (uintptr_t)slide);
+    volatile uint8_t *fbcFlag = (volatile uint8_t *)(page + 0x7e0);
+    volatile int64_t *fbcOnce = (volatile int64_t *)(page + 0x7d8);
     __atomic_store_n(fbcFlag, (uint8_t)1u, __ATOMIC_RELEASE);
     __atomic_store_n(fbcOnce, (int64_t)-1LL, __ATOMIC_RELEASE);
     __atomic_store_n(&hwRotDisabled, true, __ATOMIC_RELEASE);

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// N104OS CommCenter compatibility shim for marble (SM7475 / Mav23 modem).
-// Keeps the entire OS and UI on N104 (iPhone12,1 / N104AP, 828x1792 @ 2x) while
-// answering CommCenter's modem-identity MobileGestalt queries as D83AP/iPhone16,1
-// so libTelephonyUtilDynamic selects the Qualcomm Mav23 stack instead of Intel ICE19.
+// CommCenter modem identity for the marble Qualcomm Mav23 stack.
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <stdbool.h>

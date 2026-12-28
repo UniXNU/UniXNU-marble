@@ -24,12 +24,22 @@ def wallpaper_resources(ios_root, identity, cache):
         names = names or {}
         if path.suffix.upper() == '.HEIC':
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            png = cache / (digest + '.png')
-            if not png.exists():
-                subprocess.run(['sips', '-s', 'format', 'png', path, '--out', png],
+            titanium = 'Titanium-D83-D84.wallpaperCollection' in path.parts
+            # Fit the native Titanium layers to marble's 2x compositor. Use
+            # JPEG only for opaque backgrounds, preserving alpha in PNGs.
+            opaque = titanium and path.stem in ('AOD', 'HOME', 'LOCK', 'AOD_to_LOCK_One', 'AOD_to_LOCK_Two')
+            suffix = '.jpg' if opaque else '.png'
+            limit = round(layout['logical_height'] * display['scale']) if titanium else 0
+            if titanium and not opaque:
+                limit = min(limit, 1280)
+            asset = cache / (digest + (f'-{limit}' if limit else '') + suffix)
+            if not asset.exists():
+                options = ['-Z', str(limit)] if limit else []
+                options += ['-s', 'format', 'jpeg', '-s', 'formatOptions', '88'] if opaque else ['-s', 'format', 'png']
+                subprocess.run(['sips', *options, path, '--out', asset],
                                check=True, stdout=subprocess.DEVNULL)
-            data = png.read_bytes()
-            destination = str(Path(destination).with_suffix('.png'))
+            data = asset.read_bytes()
+            destination = str(Path(destination).with_suffix(suffix))
             converted += 1
         else:
             data = path.read_bytes()
@@ -54,7 +64,11 @@ def wallpaper_resources(ios_root, identity, cache):
             if not wallpaper.is_dir():
                 continue
             metadata = plistlib.loads((wallpaper / 'Wallpaper.plist').read_bytes())
-            names = {}
+            # Titanium's original asset name exceeds the 160-byte addon path field.
+            names = {'Seamless-High-Contrast-Alpha-Noise.png': 'AlphaNoise.png'}
+            if collection.name == 'Titanium-D83-D84.wallpaperCollection':
+                for stem in ('AOD', 'HOME', 'LOCK', 'AOD_to_LOCK_One', 'AOD_to_LOCK_Two'):
+                    names[stem + '.png'] = stem + '.jpg'
             folder = wallpaper.name
             if metadata['logicalScreenClass'] != 'any':
                 folder = re.sub(r'\d+w-\d+h@\dx~iphone', screen, folder)
@@ -74,6 +88,11 @@ def wallpaper_resources(ios_root, identity, cache):
                 relative = path.relative_to(wallpaper)
                 parts = list(relative.parts)
                 parts[0] = names.get(parts[0], parts[0])
+                if len(parts) > 1:
+                    leaf = Path(parts[-1])
+                    if leaf.suffix.upper() == '.HEIC':
+                        leaf = leaf.with_suffix('.png')
+                    parts[-1] = names.get(leaf.name, parts[-1])
                 add(path, f'{target}/{"/".join(parts)}', names)
             resources[f'wallpaper/{target}/Wallpaper.plist'] = (
                 0o644, plistlib.dumps(metadata, fmt=plistlib.FMT_BINARY))

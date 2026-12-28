@@ -7,15 +7,15 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-DISPATCH_ENTRY_VA = 0xfffffff00802a698
+DISPATCH_ENTRY_VA = 0xfffffff0081bbfd8
 SIZE_OFFSET = 12
 SIZE_KERNEL = 0x6e0
 SIZE_SYSTEM = 0x830
-ENTITLEMENT_LDRB_VA = 0xfffffff009a67260
+ENTITLEMENT_LDRB_VA = 0xfffffff009edb910
 ENTITLEMENT_KERNEL = 0x3f2
 ENTITLEMENT_SYSTEM = 0x452
-TAIL_BRANCH_VA = 0xfffffff009a672a4
-SWAP_END_VA = 0xfffffff009a655c4
+TAIL_BRANCH_VA = 0xfffffff009edb954
+SWAP_END_VA = 0xfffffff009ed9c74
 STUB_VA = 0xfffffff00abc4900
 
 # (dst_24b_offset, src_24c_offset, length)

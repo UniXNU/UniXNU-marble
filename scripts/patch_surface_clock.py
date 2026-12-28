@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-SITE = 0xfffffff009bf59e4
-ORIGINAL_CALLEE = 0xfffffff009c0d534
+SITE = 0xfffffff00a06a094
+ORIGINAL_CALLEE = 0xfffffff00a081be4
 SYMBOL = '_native_marble_iosurface_cleanup_deadline'
 
 

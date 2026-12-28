@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 
 import kernel_toolchain as k
-from target import SDK as ROOT, DEVICE, BUILD
+from target import SDK as ROOT, DEVICE, BUILD, SYSTEM
 from marble_gpu_sources import gpu_sources
 from marble_panel_commands import generate
 
@@ -36,6 +36,10 @@ def board_sources():
             source = PKG/group/old.name
         elif group != 'marble':
             source = SRC/group/old.name
+        if old.stem == 'NativeLegacyDisplayHelpers':
+            source = PKG/old.name
+            yield record, source
+            continue
         if old.stem == 'MarbleCpuPowerProfile':
             source = PKG/'MarbleCpuSleep.c'
         if old.stem.startswith(('MarbleBluetooth', 'qbt_', 'btqca')):
@@ -64,6 +68,8 @@ def compile_unit(pair, cellular, incremental=False):
         flags += ['-DMARBLE_ALS_BRIDGE=1']
     qcom, slots = cellular
     flags += ['-I'+str(folder) for folder in (PKG, PKG/'audio', qcom/'baseband', qcom/'ipa', source.parent)]
+    if source.stem == 'MarbleUiPolicy27' and SYSTEM['build'] == '24C101':
+        flags.append('-DMARBLE_CACHE_24C101=1')
     if source.stem == 'MarbleRuntime18':
         flags.append('-DMARBLE_CELLULAR=1')
     if source.stem == 'MarbleAudio':
@@ -104,6 +110,9 @@ def prepare_cellular(out, voice_dir):
     bridge = prepare_bridge(qcom, out)
     from prepare_marble_voice import header
     voice = Path(voice_dir).resolve()
+    from prepare_marble_speaker import speaker_header, feedback_header
+    speaker_header(voice.parent/'vendor_acdb', out/'MarbleSpeakerInputs.inc')
+    feedback_header(voice.parent/'vendor_acdb', out/'MarbleFeedbackInputs.inc')
     inc = out/'MarbleVoiceInputs.inc'
     if not inc.is_file():
         header(voice/'single.pack', inc, voice)

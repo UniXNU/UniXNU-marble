@@ -1,6 +1,6 @@
-"""Bind the board input driver to the stock board IOAudio2Family."""
+"""Bind the board audio driver to the stock board IOAudio2Family."""
 import hashlib
-from target import IOS_TARGET
+from target import IOS_TARGET, KERNEL
 import json
 from pathlib import Path
 import re
@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 BUNDLE = 'com.apple.iokit.IOAudio2Family'
-STOCK_SHA256 = '8cc8eccc429aa95397aef0ffe64b226e71b014d84190c1e3f84cf5c270a6e6bc'
+STOCK_SHA256 = KERNEL['kernel']['prelink']['kernelcache_sha256']
 SLOTS = 197
 # Upstream uses private placeholder names for these inherited methods.
 # No board code calls or implements them. Import the stock ABI for their
@@ -21,15 +21,15 @@ SUPER = {14: 'free', 86: 'start', 87: 'stop', 169: 'start_io', 170: 'stop_io', 1
 def prepare(out):
     source = (out / 'xigua/XiguaIOA2Audio.cpp').read_text()
     start = source.index('constexpr uint32_t kStreamID')
-    end = source.index('OSArray *makeVolumeControlsArray', start)
-    # Preserve xigua's stream dictionaries and exact ratio timebase. Only
-    # the bottom microphone is in this graph. Do not advertise a front port.
+    end = source.index('} // namespace', source.index('OSArray *makeMicControlsArray', start))
+    # Preserve the shared fuxi/xigua stream and control dictionaries.
     body = source[start:end]
     body = re.sub(r'^constexpr uint32_t (k\w+) = .*$', lambda m: m[0] if m[1] in {
-        'kStreamID', 'kDataSourceControlID', 'kClockDomain', 'kTransportBuiltIn',
+        'kTerminalSpeaker', 'kPortSpeaker', 'kVolumeControlID', 'kClassLevel',
+        'kClassVolume', 'kScopeOutput', 'kStreamID', 'kDataSourceControlID', 'kClockDomain', 'kTransportBuiltIn',
         'kFormatLPCM', 'kFormatFlagsSignedIntPacked', 'kTerminalMicrophone',
         'kPortMicBottom', 'kClassSelector', 'kClassDataSource', 'kScopeInput',
-        'kScopeGlobal', 'kSelectorIMic', 'kPropPortType', 'kCustomDataRaw'} else '', body, flags=re.M)
+        'kScopeGlobal', 'kSelectorIMic', 'kSelectorSMic', 'kPropPortType', 'kCustomDataRaw'} else '', body, flags=re.M)
     (out / 'MarbleIOAudioHelpers.inc').write_text(source.splitlines()[0] + '\n' + body)
 
 
@@ -39,17 +39,17 @@ def stock(collection, derive):
     cls = derive(collection, BUNDLE, 'IOAudio2Device')
     member = collection.member(BUNDLE)
     if (cls['vtable'], cls['metaclass'], cls['slots'], cls['instance_size']) != (
-            0xfffffff007fe4c60, 0xfffffff00afaa140, SLOTS, 0xe8):
+            0xfffffff008160568, 0xfffffff00b4e71f0, SLOTS, 0xe8):
         raise ValueError('Unexpected IOAudio2Device registration')
     entries = cls['entries']
     for e in entries:
         if (e['auth'], e['key'], e['address_diversity']) != (1, 0, 1):
             raise ValueError('Invalid audio vtable signing')
     starts = set(member.function_starts())
-    for target in (0xfffffff0098f50f0, 0xfffffff0098f5160, *(entries[i]['target'] for i in SUPER)):
+    for target in (0xfffffff009ce04c0, 0xfffffff009ce0530, *(entries[i]['target'] for i in SUPER)):
         if target not in starts:
             raise ValueError('Unverified audio function start')
-    if 0xfffffff0098f50f0 not in collection.functions_referencing(member,[cls['vtable']+16,cls['vtable']]):
+    if 0xfffffff009ce04c0 not in collection.functions_referencing(member,[cls['vtable']+16,cls['vtable']]):
         raise ValueError('Unverified audio constructor')
     return [(e['target'],e['diversity']) for e in entries]
 
@@ -74,9 +74,9 @@ def compile_driver(command, cwd, stock_slots, obj):
 def bindings(output, obj, slots):
     symbols, entries = object_entries(obj)
     table, = [value for name, value, _ in symbols if name == '__ZTV17MarbleCodecDevice']
-    functions = {'__ZN14IOAudio2DeviceC2EPK11OSMetaClass': 0xfffffff0098f50f0,
-                 '__ZN14IOAudio2DeviceD2Ev': 0xfffffff0098f5160}
-    data = {'__ZTV14IOAudio2Device': 0xfffffff007fe4c60, '__ZN14IOAudio2Device10gMetaClassE': 0xfffffff00afaa140}
+    functions = {'__ZN14IOAudio2DeviceC2EPK11OSMetaClass': 0xfffffff009ce04c0,
+                 '__ZN14IOAudio2DeviceD2Ev': 0xfffffff009ce0530}
+    data = {'__ZTV14IOAudio2Device': 0xfffffff008160568, '__ZN14IOAudio2Device10gMetaClassE': 0xfffffff00b4e71f0}
     for i, (target, diversity) in enumerate(slots):
         name, word = entries[table + 16 + i * 8]
         if (word >> 32 & 0xffff) != diversity or (word >> 48 & 7) != 1 or not word >> 63:

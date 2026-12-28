@@ -5,8 +5,8 @@
              entry['_NativePrelinkEarlySecurityInit'] = signed(
                  (early_security_init[entry['CFBundleIdentifier']] + delta) & MASK64, 64)
 +            if (entry['CFBundleIdentifier'] == 'com.apple.driver.AppleMobileFileIntegrity'
-+                    and early_security_init[entry['CFBundleIdentifier']] == 0xfffffff008f40418
-+                    and hashlib.sha256(cache.data).hexdigest() == '8cc8eccc429aa95397aef0ffe64b226e71b014d84190c1e3f84cf5c270a6e6bc'):
++                    and early_security_init[entry['CFBundleIdentifier']] == 0xfffffff00919c088
++                    and hashlib.sha256(cache.data).hexdigest() == '81d0d980adc3d05bbcfb013f2d2e676ef0ceea1974f664dc4f9d59c6dc01a254'):
 +                entry['_NativePrelinkEarlySecurityInitVoid'] = True
          retained.append(entry)
      missing = set(early_security_init or {}) - {e['CFBundleIdentifier'] for e in retained}

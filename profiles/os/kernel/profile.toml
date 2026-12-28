@@ -10,39 +10,41 @@
 "abi" = []
 
 ["ipsw"]
-"url" = "https://updates.cdn-apple.com/2026FallFCS/22a2de9b-5ef9-44b7-9ace-62f861167fd8/iPhone12,1_27.2_24B119_Restore.ipsw"
-"product" = "iPhone12,1"
+"url" = "https://updates.cdn-apple.com/2026FallFCS/c7039e15-4e45-489f-8cbf-d0c4cd4649bf/iPhone16,1_27.2_24B119_Restore.ipsw"
+"product" = "iPhone16,1"
 "version" = "27.2"
 "build" = "24B119"
-"device_class" = "n104ap"
-"chip_id" = 32816
+"device_class" = "d83ap"
+"chip_id" = 33072
 "board_id" = 4
 "fetch" = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
 
 ["ipsw"."sha256"]
-"141-08279-215.dmg.aea.trustcache" = "36854ea1e2d2421765276d9f3ed4e90f8191545b0ce32a9b57e57fe258148b11"
-"kernelcache.release.iphone12b" = "b3704e210582d113c3f0791ed77376ecf1863fc48dac2e8ca5944add34dcc663"
-"141-10128-227.dmg.aea.trustcache" = "f96d46bda90044bb2069ff421f27df67b7dfe11abac96cc8b19b20d9b3b724ef"
-"DeviceTree.n104ap.im4p" = "25c4ba33bb75eeab349da87bac0f142199020e9f15dad8e155be5b2a4362a1d0"
+"141-08615-218.dmg.aea.trustcache" = "2e714552a53eb6e983cbb5699b086c42d7ba270eb699b418be02326896096c85"
+"141-09586-225.dmg.aea.trustcache" = "03c6a15a275a784c41fb6508fb1dc3acb40b2974dceefa08f9b328151a08c380"
+"DeviceTree.d83ap.im4p" = "372de2521827c84e6d2578f2001c041f94d25f311763686cd3f2c4adbf2d1773"
+"kernelcache.release.iphone16" = "7fd4e6d38acbdbcef27ff40d0ee8d0601def62abe4114807ba83eaf22cc0eedf"
 
 ["kernel"]
+# The SDK archive embeds this literal. The linker replaces it with the SystemOS UUID from system.json.
+"linked_systemos_volume_uuid" = "46885FBD-E14C-4630-805A-8AC4BFD8D326"
 
 ["kernel"."prelink"]
-"early_security_init" = "com.apple.driver.AppleMobileFileIntegrity=0xfffffff008f40418"
+"early_security_init" = "com.apple.driver.AppleMobileFileIntegrity=0xfffffff00919c088"
 "tool" = "kits/XnuPrelink/emit_prelink.py"
 "kernel" = "build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837/mach.release.bcm2837.unstripped.noctf"
 "slide" = "-0x1000000"
 "roots" = ["com.apple.driver.AppleUSBXDCI", "com.apple.iokit.IOUSBDeviceFamily", "com.apple.driver.AppleUSBDeviceMux", "com.apple.driver.usb.AppleUSBCommon", "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib", "com.apple.driver.AppleARMWatchdogTimer", "com.apple.driver.AppleAudioClockLibs", "com.apple.driver.AppleEffaceableStorage", "com.apple.driver.AppleIISController", "com.apple.driver.AppleM2ScalerCSCDriver", "com.apple.driver.AppleMobileFileIntegrity", "com.apple.driver.ApplePMGR", "com.apple.driver.IODARTFamily", "com.apple.filesystems.apfs", "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOAVFamily", "com.apple.iokit.IOAudio2Family", "com.apple.iokit.IOCECFamily", "com.apple.iokit.IOCryptoAcceleratorFamily", "com.apple.iokit.IOGPUFamily", "com.apple.iokit.IOHDCPFamily", "com.apple.iokit.IOMobileGraphicsFamily", "com.apple.iokit.IOReportFamily", "com.apple.iokit.IOSlowAdaptiveClockingFamily", "com.apple.iokit.IOStorageFamily", "com.apple.iokit.IOSurface", "com.apple.kec.Libm", "com.apple.kec.corecrypto", "com.apple.kext.AppleMatch", "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.security.sandbox", "com.apple.iokit.IOHIDFamily", "com.apple.iokit.IOHIDEventDriver"]
-"kernelcache_sha256" = "8cc8eccc429aa95397aef0ffe64b226e71b014d84190c1e3f84cf5c270a6e6bc"
+"kernelcache_sha256" = "81d0d980adc3d05bbcfb013f2d2e676ef0ceea1974f664dc4f9d59c6dc01a254"
 
 ["adt"]
 
 ["adt"."root"]
 
 ["adt"."root"."string"]
-"model" = "iPhone12,1"
-"target-type" = "N104"
-"compatible" = "N104AP"
+"model" = "iPhone16,1"
+"target-type" = "D83"
+"compatible" = "D83AP"
 
 ["adt"."chosen"]
 
@@ -51,7 +53,7 @@
 "crypto-hash-method" = "sha2-384"
 
 ["adt"."chosen"."u32"]
-"board-id" = 12
+"board-id" = 4
 "security-domain" = 1
 "certificate-production-status" = 0
 "effective-production-status-ap" = 0
@@ -112,12 +114,6 @@
 "component" = "Cryptex1,SystemOS"
 "optional" = true
 
-["root"]
-"os_volume_uuid" = "E0577111-0369-4BCF-A4E5-59B612AA9E31"
-"systemos_volume_uuid" = "46885FBD-E14C-4630-805A-8AC4BFD8D326"
-"os_image_sha256" = "60dbb74c46a598e60707e6e5048ee29d3473e88bb5d2862899fa9818d0997717"
-"systemos_image_sha256" = "fa3596065f16e955a96b2671718ced0992e4957e6d1ec28fc87465bf573ec42f"
-
 ["ui_identity"]
 "product" = "iPhone16,1"
 "name" = "iPhone 15 Pro"
@@ -131,9 +127,6 @@
 "chrome_identifier" = "com.apple.dt.devicekit.chrome.phone8"
 "oled_display" = true
 "udid_version" = 2
-"device_tree" = "cache/device-identity/d37/DeviceTree.d37ap.raw.im4p"
-"device_tree_product" = "iPhone15,4"
-"device_tree_sha256" = "6c219a2ec98063d0ffc2eebeb690ee261a7c2c5ce58408f697ffb245222723ac"
 
 [baseband]
 # Fixed on-disk identifier shared with the installed modem firmware.

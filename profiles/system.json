@@ -2,22 +2,32 @@
   "build": "24C101",
   "images": {
     "OS": {
-      "path": "ipsw/141-82289-106.dmg",
-      "sha256": "c7c14d9d56532faf043bf90b4567d046adbb692f1065fe94dc78cc3a5fff4910",
-      "bytes": 9378463744,
-      "volume_uuid": "55D751CB-1A98-4B54-8823-C537B9A40747"
+      "path": "ipsw/141-82131-106.dmg",
+      "sha256": "93ca6abf612997ad914c1c0485439c2b2023c3e95a82e2a942bfdae48a3d8566",
+      "bytes": 10764681216,
+      "volume_uuid": "27782A6E-E9C7-4C74-8058-3F2BFEBFA48F",
+      "zero_extent": {
+        "offset": 83673088,
+        "length": 184762368,
+        "packed_sha256": "e6876ced5cb820d979e3f24479265ac6771245ec92d43ee29a063f955fa24c7b"
+      }
     },
     "Cryptex1,SystemOS": {
-      "path": "ipsw/141-81090-113.dmg",
-      "sha256": "9c9040d2ca61ac36c77aec25cc1fd6207064149c7957fd4b1ff8aaf3f6f4fb5a",
-      "bytes": 6350176256,
-      "volume_uuid": "7D705464-FE97-4F9C-9771-910DD8FBC6FB"
+      "path": "ipsw/141-81313-113.dmg",
+      "sha256": "4eb8761f45b45703ccddb81d6f86aea9a2894966749a2a4698db9c8854a18f49",
+      "bytes": 6505365504,
+      "volume_uuid": "46A109B0-DEAF-4932-98EA-0D9ED8CE2CE1",
+      "zero_extent": {
+        "offset": 417054720,
+        "length": 119816192,
+        "packed_sha256": "340566e7dfd1501f07220b41b9af4ad877eee23e2df7539e4f27f61d38a2af2e"
+      }
     }
   },
   "sha256": {
-    "141-82289-106.dmg.aea.trustcache": "5df4a3bf184a368926fc55b4a5e9b4ade3f7f04718cd7c76c80c4604a04b516e",
-    "141-81090-113.dmg.aea.trustcache": "2daf00aaee130a2f99afd188f104ba771fe002ae250111e9976ae5b2b92d1d51",
-    "DeviceTree.n104ap.im4p": "1283400907ae3d103fab5fee72c1e74f79342b4cf6a669411e1e65c71b673e23"
+    "141-81313-113.dmg.aea.trustcache": "dd4bb0ddcc3e403973f3d4f4eca29eaa04d51cfbe9d57429cc3f6bca748ba228",
+    "141-82131-106.dmg.aea.trustcache": "68aba12c14fd268063937cf5509535588ccde9735bed93f46582270893fa78a8",
+    "DeviceTree.d83ap.im4p": "d79fca7e9dc7bfa8cbf67e787a1f3333b33419d65830f7795b8af8fe8362f2ad"
   },
   "version": "27.3.1"
 }

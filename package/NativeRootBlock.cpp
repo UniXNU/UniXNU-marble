@@ -48,7 +48,6 @@ unsigned native_adreno_runtime_report(char *, unsigned);
 unsigned native_legacy_performance_report(char *, unsigned);
 unsigned native_legacy_prepare_report(char *, unsigned);
 unsigned native_legacy_swap_timeline(char *, unsigned);
-extern volatile int native_gpu_addon3_stage, native_gpu_addon3_status;
 kern_return_t OSKextLoadKextWithIdentifier(const char *);
 void root_block_static_init(void) __asm__("__GLOBAL__sub_I_NativeRootBlock.cpp");
 volatile uint64_t native_root_block_reads;
@@ -351,8 +350,6 @@ extern "C" void native_root_block_capture_log(void)
   native_legacy_prepare_report(display,sizeof(display));
   used += snprintf(log.text + used,sizeof(log.text) - used,"%s\n",display);
   used += native_legacy_swap_timeline(log.text + used,4096);
-  used += snprintf(log.text + used,sizeof(log.text) - used,"Wallpaper mount_stage=%d status=%d\n",
-      native_gpu_addon3_stage,native_gpu_addon3_status);
   used += native_marble_cpu_report(log.text + used, 1024);
   log.length = (uint32_t)used;
   void *output = (void *)rootLogMapping->getVirtualAddress();
