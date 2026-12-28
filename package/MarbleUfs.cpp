@@ -13,6 +13,7 @@
 #include <kern/sched_prim.h>
 #include <kern/task.h>
 #include <kern/thread.h>
+#include <kern/thread_call.h>
 #include <libkern/crypto/sha2.h>
 #include <pexpert/pexpert.h>
 #include <sys/param.h>
@@ -231,7 +232,7 @@ static volatile uint64_t gSlotDoneAt[kSlots] = {};
 static uint32_t hostCompletionCount(unsigned slot) {
   return __atomic_load_n(&gSlotGen[slot], __ATOMIC_ACQUIRE);
 }
-static bool hostInterruptMode(void) { return gIrqMode && !gHostPanic; }
+static bool hostInterruptMode(void) { return __atomic_load_n(&gIrqMode, __ATOMIC_ACQUIRE) && !gHostPanic; }
 
 static void hostWaitCompletion(unsigned slot, uint32_t seen, uint64_t started) {
   if (gSlotCount > 1 && slot == gSlotCount - 1) { IODelay(2); return; }
@@ -311,6 +312,35 @@ static void hostInterrupt(void *) {
   }
 }
 
+// The storage root can start before ArmCpu publishes its GIC. Keep polling
+// until registration succeeds; never register a second handler on a busy SPI.
+static thread_call_t gIrqRetry;
+static unsigned gIrqAttempts;
+static void registerUfsInterrupt(thread_call_param_t, thread_call_param_t) {
+  if (!gHost.ready || gHostPanic || hostInterruptMode()) return;
+  const auto result = armcpu_spi_attach(kMarbleUfsIrq, false, hostInterrupt, nullptr, nullptr, nullptr);
+  if (result == kIOReturnNotReady && ++gIrqAttempts <= 20) {
+    if (!gIrqRetry) gIrqRetry = thread_call_allocate(registerUfsInterrupt, nullptr);
+    if (gIrqRetry) {
+      uint64_t deadline;
+      clock_interval_to_deadline(250, NSEC_PER_MSEC, &deadline);
+      thread_call_enter_delayed(gIrqRetry, deadline);
+      return;
+    }
+  }
+  if (result != kIOReturnSuccess) {
+    IOLog("MarbleUfs: SPI registration failed %x, polling\n", result);
+    return;
+  }
+  hostWrite(0x24, 1U);
+  if (armcpu_spi_mask(kMarbleUfsIrq, false) != kIOReturnSuccess) {
+    hostWrite(0x24, 0U);
+    return;
+  }
+  __atomic_store_n(&gIrqMode, true, __ATOMIC_RELEASE);
+  IOLog("MarbleUfs: completion interrupt active after %u retries\n", gIrqAttempts);
+}
+
 static void hostEnableInterrupt(void) {
   uint32_t irqOn = 1;
   if (PE_parse_boot_argn("marble-ufs-irq", &irqOn, sizeof(irqOn)) && irqOn == 0) return;
@@ -318,13 +348,7 @@ static void hostEnableInterrupt(void) {
   uint32_t mode = kUfsWaitSpin, spinUs = 0;
   if (PE_parse_boot_argn("native-ufs-wait", &mode, sizeof(mode)) && mode <= kUfsWaitSleep) gWaitMode = mode;
   if (PE_parse_boot_argn("native-ufs-spin-us", &spinUs, sizeof(spinUs))) gSpinUs = spinUs;
-  if (armcpu_spi_attach(kMarbleUfsIrq, false, hostInterrupt, nullptr, nullptr, nullptr) != kIOReturnSuccess) return;
-  hostWrite(0x24, 1U);  // UTRCE only
-  if (armcpu_spi_mask(kMarbleUfsIrq, false) != kIOReturnSuccess) {
-    hostWrite(0x24, 0U);
-    return;
-  }
-  gIrqMode = true;
+  registerUfsInterrupt(nullptr, nullptr);
 }
 
 // ---- UFSHCI Auto-Hibernate 8 (AHIT, offset 0x18) ------------------------------------------
@@ -771,7 +795,7 @@ static bool hostBringUp(const char **why) {
       hostEnableInterrupt();
       hostConfigureAutoHibern8();
       IOLog("MarbleUfs: ready slots=%u list=%u irq=%u zc=%u coh=%u(%d) ahit=%x\n",
-            gActiveSlotsConfig, gListMode, gIrqMode ? 1U : 0U, gZeroCopy ? 1U : 0U,
+            gActiveSlotsConfig, gListMode, hostInterruptMode() ? 1U : 0U, gZeroCopy ? 1U : 0U,
             gUfsCoherent ? 1U : 0U, gUfsCoherentProbed, gAhitConfigured);
       return true;
     }
@@ -1048,7 +1072,7 @@ extern "C" void marble_ufs_stats_text(char *out, size_t size) {
            "irqs=%llu sleeps=%llu wakes=%llu/%lluus max=%lluus timeouts=%llu "
            "store=r%llu/%llums,w%llu/%llums,s%llu/%llums long=%c/%u/%lluus "
            "win=%llu/%lluM/%llums winw=%llu/%llums old=%llu/%x/%u poison=%u/%x/%x",
-           gActiveSlotsConfig, gListMode, gIrqMode ? 1U : 0U, gAhitConfigured,
+           gActiveSlotsConfig, gListMode, hostInterruptMode() ? 1U : 0U, gAhitConfigured,
            gUfsCoherent ? 1U : 0U, gUfsCoherentProbed,
            load(gDirectCommands), load(gStagedCommands), load(gBusyRetries), gSlotsPeak,
            static_cast<unsigned long long>(gSlotWaits),
