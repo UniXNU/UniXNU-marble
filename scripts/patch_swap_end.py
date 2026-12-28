@@ -17,6 +17,10 @@ ENTITLEMENT_SYSTEM = 0x452
 TAIL_BRANCH_VA = 0xfffffff009edb954
 SWAP_END_VA = 0xfffffff009ed9c74
 STUB_VA = 0xfffffff00abc4900
+# 24B119 IOMobileGraphicsFamily, per-layer lookup after the special surfaces.
+LAYER_LOOKUP_CALL = 0xfffffff009eea72c
+LAYER_LOOKUP = 0xfffffff009ef53bc
+LOOKUP_STUB_BYTES = 16
 
 # (dst_24b_offset, src_24c_offset, length)
 SLICES = (
@@ -124,6 +128,14 @@ def _emit_stub():
         raise ValueError(f'Failed to locate branch placeholders in SwapEnd stub: {offsets}')
     struct.pack_into('<I', code, bl_off, _branch(0x94000000, STUB_VA + bl_off, SWAP_END_VA))
     struct.pack_into('<I', code, b_off, _branch(0x14000000, STUB_VA + b_off, SWAP_END_VA))
+    # A cleared layer has an update bit but SID zero. Return the same null
+    # surface as IOSurfaceRoot without taking its lock or reporting a failed
+    # lookup. Keep the original store, rect/flag updates and reference handling.
+    # Nonzero IDs tail-call the original lookup with the caller's task intact.
+    lookup = STUB_VA + len(code)
+    code += struct.pack('<4I', 0x34000041,  # cbz w1, +8
+                        _branch(0x14000000, lookup + 4, LAYER_LOOKUP),
+                        0xd2800000, 0xd65f03c0)  # mov x0, #0; ret
     return bytes(code)
 
 
@@ -147,14 +159,20 @@ def patch_swap_end(path):
 
     stub = _emit_stub()
     stub_off = kernel.offset(STUB_VA, len(stub))
+    lookup_off = iomfb.offset(LAYER_LOOKUP_CALL, 4)
+    expected_lookup = _branch(0x94000000, LAYER_LOOKUP_CALL, LAYER_LOOKUP)
+    patched_lookup = _branch(0x94000000, LAYER_LOOKUP_CALL, STUB_VA + len(stub) - LOOKUP_STUB_BYTES)
+    cur_lookup, = struct.unpack_from('<I', raw, lookup_off)
 
     cur_size, = struct.unpack_from('<I', raw, size_off)
     cur_ldrb, = struct.unpack_from('<I', raw, ldrb_off)
     cur_tail, = struct.unpack_from('<I', raw, tail_off)
 
-    if cur_size == SIZE_SYSTEM and cur_ldrb == patched_ldrb and cur_tail == patched_tail and raw[stub_off:stub_off + len(stub)] == stub:
+    if cur_lookup == patched_lookup and cur_size == SIZE_SYSTEM and cur_ldrb == patched_ldrb and cur_tail == patched_tail and raw[stub_off:stub_off + len(stub)] == stub:
         return dict(already_patched=True, stub_va=hex(STUB_VA), stub_bytes=len(stub))
 
+    if cur_lookup != expected_lookup:
+        raise ValueError(f'Unexpected IOMFB layer lookup: {cur_lookup:#x}')
     if cur_size != SIZE_KERNEL:
         raise ValueError(f'Unexpected SwapEnd dispatch input size: {cur_size:#x}')
     if cur_ldrb != expected_ldrb:
@@ -168,6 +186,7 @@ def patch_swap_end(path):
     struct.pack_into('<I', raw, size_off, SIZE_SYSTEM)
     struct.pack_into('<I', raw, ldrb_off, patched_ldrb)
     struct.pack_into('<I', raw, tail_off, patched_tail)
+    struct.pack_into('<I', raw, lookup_off, patched_lookup)
     path.write_bytes(raw)
     return dict(
         dispatch_entry_va=hex(DISPATCH_ENTRY_VA),
