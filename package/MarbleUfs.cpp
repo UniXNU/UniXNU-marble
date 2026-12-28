@@ -344,7 +344,7 @@ static void registerUfsInterrupt(thread_call_param_t, thread_call_param_t) {
 static void hostEnableInterrupt(void) {
   uint32_t irqOn = 1;
   if (PE_parse_boot_argn("marble-ufs-irq", &irqOn, sizeof(irqOn)) && irqOn == 0) return;
-  if (gIrqMode || !&armcpu_spi_attach || !&armcpu_spi_mask) return;
+  if (hostInterruptMode() || !&armcpu_spi_attach || !&armcpu_spi_mask) return;
   uint32_t mode = kUfsWaitSpin, spinUs = 0;
   if (PE_parse_boot_argn("native-ufs-wait", &mode, sizeof(mode)) && mode <= kUfsWaitSleep) gWaitMode = mode;
   if (PE_parse_boot_argn("native-ufs-spin-us", &spinUs, sizeof(spinUs))) gSpinUs = spinUs;
@@ -647,6 +647,59 @@ static void probeUfsCoherence(void) {
   IOFree(ref, 4096);
 }
 
+// UFS 3.1 WriteBooster, before publishing any disks. Only use already
+// provisioned storage. No descriptor writes, allocation changes or resizing.
+static bool enableBoosterFlag(uint8_t idn) {
+  uint32_t value = 0;
+  if (hostQueryRead(5, idn, &value) != kIOReturnSuccess) return false;
+  if (value & 1) return true;
+  const UfsSlot slot = ufsSlot(0);
+  if (!hostClearUcd(slot)) return false;
+  uint8_t *request = slot.ucd;
+  request[0] = 0x16; // QUERY REQUEST
+  request[3] = 1;
+  request[5] = 0x81; // standard write request
+  request[12] = 6;   // SET FLAG
+  request[13] = idn;
+  uint32_t ocs = 0xf;
+  if (hostSubmit(slot, 0, 0, 500000, &ocs) != kIOReturnSuccess ||
+      hostResponseHeader(slot, 0x36, 0, 1) != kIOReturnSuccess) return false;
+  const uint8_t *rsp = request + kRspOffset;
+  if (rsp[6] || rsp[10] || rsp[11] || rsp[12] != 6 || rsp[13] != idn || rsp[14] || rsp[15])
+    return false;
+  return hostQueryRead(5, idn, &value) == kIOReturnSuccess && (value & 1);
+}
+
+static void configureWriteBooster() {
+  uint32_t enabled = 1;
+  if (PE_parse_boot_argn("marble-ufs-wb", &enabled, sizeof(enabled)) && !enabled) return;
+  uint8_t desc[255] = {};
+  uint32_t size = 0;
+  if (hostQueryReadDesc(0, 0, desc, sizeof(desc), &size) != kIOReturnSuccess ||
+      size < 0x59 || desc[0] < 0x59 || desc[1] != 0) return;
+  const unsigned spec = (unsigned(desc[0x10]) << 8) | desc[0x11];
+  const uint32_t features = loadBe32(desc + 0x4f);
+  const unsigned type = desc[0x54];
+  uint32_t units = loadBe32(desc + 0x55);
+  IOLog("MarbleUfs: spec=%x features=%x WB type=%u shared=%u\n", spec, features, type, units);
+  if ((spec < 0x310 && spec != 0x220) || !(features & (1U << 8)) || type > 1) return;
+  if (!type) {
+    // Dedicated mode: only LUN 0 contains marble's Data window.
+    if (hostQueryReadDesc(2, 0, desc, sizeof(desc), &size) != kIOReturnSuccess ||
+        size < 0x2d || desc[0] < 0x2d || desc[1] != 2 || desc[2] != 0) return;
+    units = loadBe32(desc + 0x29);
+  }
+  uint32_t lifetime = 0, before = 0;
+  if (!units || hostQueryRead(3, 0x1e, &lifetime) != kIOReturnSuccess || lifetime >= 0x0b ||
+      hostQueryRead(5, 0x0e, &before) != kIOReturnSuccess) return;
+  // Require idle flushing before turning on the buffer. FUA and the normal
+  // SYNCHRONIZE CACHE path remain unchanged.
+  const bool h8 = enableBoosterFlag(0x10);
+  const bool active = h8 && enableBoosterFlag(0x0e);
+  IOLog("MarbleUfs: WB units=%u lifetime=%u initial=%u h8=%u active=%u\n",
+        units, lifetime, before, unsigned(h8), unsigned(active));
+}
+
 // ---- Controller bring-up ------------------------------------------------------------------
 static bool hostBringUp(const char **why) {
   if (gHost.poisoned) {
@@ -790,6 +843,11 @@ static bool hostBringUp(const char **why) {
       if (gHost.poisoned) {
         gHost.ready = false;
         *why = "coherence probe fault";
+        return false;
+      }
+      configureWriteBooster();
+      if (gHost.poisoned) {
+        *why = "WriteBooster transport fault";
         return false;
       }
       hostEnableInterrupt();
