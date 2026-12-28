@@ -126,6 +126,23 @@ class MarbleRootDisk : public IOBlockStorageDevice {
     IOLock *flushMutex = nullptr;
     IORWLock *flushRw = nullptr;
     MarbleWriteCacheState writeCache;
+    unsigned largeWrites = 0;
+    unsigned largeWaiters = 0;
+    // Share the pool mutex for admission only. Never hold it during I/O.
+    void beginLargeWrite() {
+        IOLockLock(poolLock);
+        ++largeWaiters;
+        while (largeWrites >= 4) IOLockSleep(poolLock, &largeWrites, THREAD_UNINT);
+        --largeWaiters;
+        ++largeWrites;
+        IOLockUnlock(poolLock);
+    }
+    void endLargeWrite() {
+        IOLockLock(poolLock);
+        --largeWrites;
+        if (largeWaiters) IOLockWakeup(poolLock, &largeWrites, true);
+        IOLockUnlock(poolLock);
+    }
     volatile uint32_t writeCacheEnabled = 0;
     static bool fuaForced() {
         uint32_t value = 0;
@@ -274,12 +291,15 @@ public:
             PoolOps pOps = { poolLock };
             const unsigned token = rangeLock.acquire(rOps, firstBlock, lastBlock, write);
             if (write) writeCache.beginWrite(fOps, fua);
+            const bool bulk = write && !fua && bytes >= 128 * 1024;
+            if (bulk) beginLargeWrite();
             uint8_t *stage = stagePool.take(pOps);
             StoreAdapter store;
             BufferAdapter adapter = { buffer };
             uint64_t commands = 0;
             done = marbleAlignedStoreIO(store, adapter, stage, kDataStageBytes, write, fua, offset, bytes, &commands);
             stagePool.give(pOps, stage);
+            if (bulk) endLargeWrite();
             if (write) writeCache.endWrite(fOps, fua);
             rangeLock.release(rOps, token);
             if (write) __atomic_fetch_add(&marble_ufs_writes, commands ? commands : 1ULL, __ATOMIC_RELAXED);
