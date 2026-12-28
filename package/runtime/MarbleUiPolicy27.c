@@ -20,12 +20,23 @@ const char *native_marble_cellular_text_fixup(unsigned index);
 const char *native_marble_cellular_text_fixup(unsigned index)
 {
     static const char *const entries[] = {
+        /* 24C101 dasd 3C578924-CB19-3233-8FD0-F4F13B17CF4E.
+         * APRSRecommendationEngine selects ML even when Trial has supplied
+         * no model. In the two ML logging blocks, test the recommender
+         * (+32) and its model (+24). On nil, evaluate the built-in heuristic
+         * (d2d38) and refresh the cached list from it (d2e7c). The latter
+         * uses the original retain/store/release sequence. With a model,
+         * continue at d2d14 / d2ef4. Keep Trial and feature gates intact. */
+        "dasd,d2cd8,953640f9e00315aa01008052c7e7029460010034,881240f9e80200b4080d40f9a80200b40b000014",
+        "dasd,d2e30,743640f9e00314aa0100805271e70294a0050034,681240f9480200b4080d40f9080200b42d000014",
         /* 24B119 EmailDaemon. The CloudKit mirror aborts maild during
          * conversation flag import when the sandbox denies its SecTask
          * query. Select Mail's own EDConversationRemoteKVSStorage at the
          * EDConversationRemoteStorage construction site. Both stores use
          * initWithDelegate: and the same conversation change protocol. */
         "dyld_shared_cache_arm64e.30,333cf0,48e22f9000c543f922c8e595,48e22f9000d543f922c8e595",
+        // The kernel table holds 32 entries, including offline policy.
+#ifndef MARBLE_CACHE_24C101
         /* 24B119 PowerlogCore stores persistent monotonic dates beyond
          * INT32_MAX. Keep bucketNSDate, bucketTimeStampForDate and their
          * callers in signed 64-bit seconds. The 32-bit conversions saturate
@@ -40,18 +51,20 @@ const char *native_marble_cellular_text_fixup(unsigned index)
         "dyld_shared_cache_arm64e.36,2766f9c,0800781e080dd31a087d131b0001621e,0800789e080dd39a087d139b0001629e",
         "dyld_shared_cache_arm64e.36,276542c,ea02621e0803621e,ea02629e0803629e",
         "dyld_shared_cache_arm64e.36,2768160,0900621e,0900629e",
-        /* 24C101 PowerlogCore 64-bit timestamp fixups (dyld_shared_cache_arm64e.34).
+#else
+        /* D83 24C101 PowerlogCore 64-bit timestamp fixups (dyld_shared_cache_arm64e.34).
          * Same eight sites as 24B119 so bucketNSDate, bucketTimeStampForDate,
          * writeProportionateAggregateEntry and writeAggregateEntry stay in
          * signed 64-bit seconds on 24C101 instead of saturating at INT32_MAX. */
-        "dyld_shared_cache_arm64e.34,714e0fc,1800781ea0562e940803621e0039691e1b00781e,1800789ea0562e940803629e0039691e1b00789e",
-        "dyld_shared_cache_arm64e.34,714e25c,b5021b0b,b5021b8b",
-        "dyld_shared_cache_arm64e.34,714e300,6003621eab172b94ae9c2e94f80300aa208f47f9a002621e,6003629eab172b94ae9c2e94f80300aa208f47f9a002629e",
-        "dyld_shared_cache_arm64e.34,714e3e4,a802621e,a802629e",
-        "dyld_shared_cache_arm64e.34,714e47c,6003621e,6003629e",
-        "dyld_shared_cache_arm64e.34,714ef9c,0800781e080dd31a087d131b0001621e,0800789e080dd39a087d139b0001629e",
-        "dyld_shared_cache_arm64e.34,714d42c,ea02621e0803621e,ea02629e0803629e",
-        "dyld_shared_cache_arm64e.34,7195dbc,0900621e,0900629e",
+        "dyld_shared_cache_arm64e.34,6ac60fc,1800781ea4c248940803621e0039691e1b00781e,1800789ea4c248940803629e0039691e1b00789e",
+        "dyld_shared_cache_arm64e.34,6ac625c,b5021b0b,b5021b8b",
+        "dyld_shared_cache_arm64e.34,6ac6300,6003621e6b354594d6eb4894f80300aa203f45f9a002621e,6003629e6b354594d6eb4894f80300aa203f45f9a002629e",
+        "dyld_shared_cache_arm64e.34,6ac63e4,a802621e,a802629e",
+        "dyld_shared_cache_arm64e.34,6ac647c,6003621e,6003629e",
+        "dyld_shared_cache_arm64e.34,6ac6f9c,0800781e080dd31a087d131b0001621e,0800789e080dd39a087d139b0001629e",
+        "dyld_shared_cache_arm64e.34,6ac542c,ea02621e0803621e,ea02629e0803629e",
+        "dyld_shared_cache_arm64e.34,6b0ddbc,0900621e,0900629e",
+#endif
         /* LCSCaptureApplicationMonitor metadata changes: its own bundle ID is
          * already inserted. The else-branch retains the optional container
          * dictionary's allKeys and hands it to _updateTCCMonitorForBundle-
@@ -95,10 +108,30 @@ const char *native_marble_cellular_text_fixup(unsigned index)
      * the same clock. Calendar time is independent. */
     if (audio >= 2 || haptics >= 2) {
         static const char *const clock_entries[] = {
+#ifdef MARBLE_CACHE_24C101
+            // D83 24C101: keep both seconds -> ticks and ticks -> seconds
+            // on the hardware clock. AudioToolbox 0x1b2d2d4dc multiplies
+            // mHostTime by the reciprocal before dispatching scheduled events.
+            "dyld_shared_cache_arm64e.13,29560d0,1292f2809f5e663e,96362f6147f66b3e",
+            "dyld_shared_cache_arm64e.13,2955f80,0000000060e37641,00000000804f7241",
+            "dyld_shared_cache_arm64e.38,75e2ec0,1292f2809f5e663e,96362f6147f66b3e",
+            "dyld_shared_cache_arm64e.38,71849a8,1292f2809f5e663e,96362f6147f66b3e",
+            "dyld_shared_cache_arm64e.07,7176ed8,1292f2809f5e663e,96362f6147f66b3e",
+            "dyld_shared_cache_arm64e.07,7176ad8,0000000060e37641,00000000804f7241",
+            "dyld_shared_cache_arm64e.17,1ca0028,1292f2809f5e663e,96362f6147f66b3e",
+            "dyld_shared_cache_arm64e.17,1ca0030,0000000060e37641,00000000804f7241",
+            "dyld_shared_cache_arm64e.38,18b49e8,1292f2809f5e663e,96362f6147f66b3e",
+            "dyld_shared_cache_arm64e.38,71847e8,0000000060e37641,00000000804f7241",
+            "dyld_shared_cache_arm64e.28,7bb72e8,0000000060e37641,00000000804f7241",
+            "dyld_shared_cache_arm64e.38,18b4528,0000000060e37641,00000000804f7241",
+#else
             "dyld_shared_cache_arm64e.38,415e2f8,0000000060e37641,00000000804f7241",
             "dyld_shared_cache_arm64e.28,70f02e8,0000000060e37641,00000000804f7241",
             "dyld_shared_cache_arm64e.36,67d3fe8,0000000060e37641,00000000804f7241",
+#endif
         };
+        _Static_assert((sizeof(entries)+sizeof(offline)+sizeof(clock_entries))/sizeof(char *)<=32,
+                       "Marble policy exceeds CS_TEXT_FIXUP_MAX");
         unsigned slot = index - count;
         if (slot < sizeof(clock_entries) / sizeof(clock_entries[0])) return clock_entries[slot];
     }
