@@ -11,7 +11,7 @@ import sys
 import zlib
 
 from root_control import RootUsb
-from target import SYSTEM
+from target import SYSTEM, PAGE_SIZE
 
 
 def png_chunk(kind, payload):
@@ -50,6 +50,18 @@ class RetainedKernel:
     def translate(self, address, root=None, bits=None):
         bits = self.bits if bits is None else bits
         address &= (1 << bits) - 1
+        if PAGE_SIZE == 16384:
+            table = (self.ttbr1 if root is None else root) & 0x0000ffffffffc000
+            for shift in (36, 25, 14):
+                if table not in self.tables:
+                    self.tables[table] = self.physical(table, PAGE_SIZE)
+                entry, = struct.unpack_from('<Q', self.tables[table], ((address >> shift) & 2047) * 8)
+                if not entry & 1:
+                    raise ValueError(f'Unmapped kernel address {address:#x} at shift {shift}')
+                if shift == 14 or entry & 3 == 1:
+                    mask = (1 << shift) - 1
+                    return (entry & 0x0000ffffffffc000 & ~mask) | (address & mask)
+                table = entry & 0x0000ffffffffc000
         table = (self.ttbr1 if root is None else root) & 0x0000fffffffff000
         first = 4 - (bits - 12 + 8) // 9
         for level in range(first, 4):
@@ -280,11 +292,31 @@ def read_message_buffer(memory, symbols, limit=None):
     return ordered.lstrip(b'\0'), info, header, ring
 
 
+def previous_log(memory, symbols, output):
+    address, = struct.unpack('<Q', memory.read(symbols['_marble_previous_log'], 8))
+    if not address:
+        raise RuntimeError('UFS log not initialized')
+    record = memory.read(address, 65536)
+    magic, boot, seq, ticks, size, checksum = struct.unpack_from('<8sQQQII', record)
+    if magic != b'MRBLOG01' or size > len(record) - 40:
+        raise RuntimeError('No previous UFS snapshot')
+    body = record[40:40+size]
+    value = 2166136261
+    for byte in record[:36] + body:
+        value = ((value ^ byte) * 16777619) & 0xffffffff
+    if value != checksum:
+        raise RuntimeError('UFS snapshot checksum mismatch')
+    output.mkdir(parents=True, exist_ok=True)
+    (output / 'previous.log').write_bytes(body.lstrip(b'\0'))
+    return dict(boot=boot, sequence=seq, ticks=ticks, size=size)
+
+
 def capture_log(channel, kernel, output, *, memory=None, symbols=None):
     if symbols is None:
         symbols = kernel_symbols(kernel)
     if memory is None:
-        memory = RetainedKernel(channel, symbols)
+        from root_ui import memory_for
+        memory = memory_for(channel, symbols)
     log, info, _, _ = read_message_buffer(memory, symbols, limit=128 * 1024)
     if '_native_resident_panic_message' in symbols:
         panic = memory.read(symbols['_native_resident_panic_message'], 512).split(b'\0', 1)[0]
@@ -505,11 +537,16 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--data-snapshot', action='store_true')
+    mode.add_argument('--previous', action='store_true', help='Read the preceding boot from UFS')
     mode.add_argument('--log-only', action='store_true', help='Save the last 128 KiB of the kernel log')
     args = parser.parse_args()
     channel = RootUsb()
     try:
-        if args.log_only:
+        if args.previous:
+            from root_ui import memory_for
+            symbols = kernel_symbols(args.kernel.resolve())
+            result = previous_log(memory_for(channel, symbols), symbols, args.output.resolve())
+        elif args.log_only:
             result = capture_log(channel, args.kernel.resolve(), args.output.resolve())
         else:
             result = capture(channel, args.kernel.resolve(), args.output.resolve(), args.data_snapshot)

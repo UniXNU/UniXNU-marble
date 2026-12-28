@@ -29,6 +29,15 @@ def memory_for(channel, symbols):
     memory.bits, memory.tcr, memory.tables = 38, 17 | (26 << 16), {}
     if not memory.ttbr1:
         raise RuntimeError('Live kernel translation root is zero')
+    for bits in (39, 36, 38, 40, 42, 47):
+        memory.bits = bits
+        try:
+            if memory.translate(symbols['_cpu_ttep']) == address:
+                break
+        except ValueError:
+            continue
+    else:
+        raise RuntimeError('Cannot resolve live kernel page table')
     return memory
 
 

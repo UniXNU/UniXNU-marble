@@ -15,6 +15,7 @@
 extern "C" void native_resident_configure(uint64_t);
 extern "C" void native_resident_return(void);
 extern "C" void native_resident_panic_return(void);
+extern "C" void marble_panic_save(void);
 extern "C" void native_resident_restart(void);
 extern "C" void native_root_block_capture_log(void);
 extern "C" void native_marble_display_snapshot(void);
@@ -297,6 +298,7 @@ void native_resident_configure(uint64_t address)
 
 extern "C" __attribute__((used)) void native_resident_panic_return(void)
 {
+  marble_panic_save();
   if (native_marble_panic_display) native_marble_panic_display();
   // The firmware USB CPU owns its controller and watchdog independently.
   // Retain that owner and the kernel mappings when a userspace or kernel

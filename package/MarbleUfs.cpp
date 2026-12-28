@@ -16,6 +16,7 @@
 #include <libkern/crypto/sha2.h>
 #include <pexpert/pexpert.h>
 #include <sys/param.h>
+#include <sys/msgbuf.h>
 #include <vm/vm_kern.h>
 extern "C" {
 #include <kern/ast.h>
@@ -233,6 +234,7 @@ static uint32_t hostCompletionCount(unsigned slot) {
 static bool hostInterruptMode(void) { return gIrqMode && !gHostPanic; }
 
 static void hostWaitCompletion(unsigned slot, uint32_t seen, uint64_t started) {
+  if (gSlotCount > 1 && slot == gSlotCount - 1) { IODelay(2); return; }
   const uint32_t spinUs = *static_cast<volatile uint32_t *>(&gSpinUs);
   if (spinUs != gSpinTicksUs) {
     nanoseconds_to_absolutetime(uint64_t(spinUs) * 1000, &gSpinTicks);
@@ -784,6 +786,24 @@ static bool hostBringUp(const char **why) {
 #define NATIVE_UFS_ROOT_PARTITION "unixnu"
 #include "RootLayout.h"
 RootLayout layout;
+// SHNGROOT records physical lengths. Each read-only APFS image can omit one
+// verified zero extent. Data and KernelSeed always use physical offsets.
+struct RootZeroExtent { uint64_t offset, length; };
+RootZeroExtent rootZeros[2];
+
+static bool loadRootExtents(const uint8_t *manifest) {
+  for (unsigned i = 0; i < 2; ++i) {
+    const uint8_t *record = manifest + 24 + 128 * i + 88;
+    if (!le64(record)) { rootZeros[i] = {}; continue; }
+    if (memcmp(record, "MRBLZ001", 8)) return false;
+    uint64_t at = le64(record + 8), count = le64(record + 16);
+    uint64_t physical = layout.window[i].size;
+    if (!at || !count || ((at | count) & 4095) || at > physical ||
+        count > physical || physical + count < physical) return false;
+    rootZeros[i] = {at, count};
+  }
+  return true;
+}
 uint64_t storeFirst, storeBlocks;
 
 // ---- Concurrent page-aligned root-window read pool ----------------------------------------
@@ -839,6 +859,8 @@ extern "C" bool marble_ufs_start(void) {
       strcmp(layout.window[1].name, "SystemOS") || strcmp(layout.window[2].name, "KernelSeed")) {
     return false;
   }
+  // findRootLayout leaves the SHA-256-verified manifest in gScratch.
+  if (!loadRootExtents(gScratch)) return false;
   // The bounded metadata-write slot covers the manifest sector for RTC calibration.
   if (!hostLogOpen(layout.userdataFirst, 1)) return false;
   gRootPoolLock = IOLockAlloc();
@@ -867,23 +889,34 @@ extern "C" bool marble_ufs_start(void) {
 }
 
 extern "C" uint64_t marble_ufs_root_bytes(unsigned index) {
-  return index < 2 ? layout.window[index].size : 0;
+  return index < 2 ? layout.window[index].size + rootZeros[index].length : 0;
 }
 
 extern "C" uint64_t marble_ufs_root_read(unsigned index, IOMemoryDescriptor *buffer,
                                          uint64_t offset, uint64_t bytes) {
-  if (index >= 2 || !buffer || offset > layout.window[index].size || bytes > layout.window[index].size - offset) return 0;
+  const uint64_t logical = marble_ufs_root_bytes(index);
+  if (index >= 2 || !buffer || offset > logical || bytes > logical - offset) return 0;
+  const RootZeroExtent gap = rootZeros[index];
   const uint64_t t0 = mach_absolute_time();
   const uint64_t base = layout.userdataFirst * 4096ULL + layout.window[index].offset;
   RootPoolOps poolOps = { gRootPoolLock };
   uint8_t *scratch = gRootPool.take(poolOps);
   uint64_t done = 0;
   while (done < bytes) {
-    const uint64_t at = base + offset + done;
+    const uint64_t pos = offset + done;
+    const uint64_t end = gap.offset + gap.length;
+    const bool zero = pos >= gap.offset && pos < end;
+    const uint64_t limit = pos < gap.offset ? gap.offset : (zero ? end : logical);
+    const uint64_t at = base + (pos >= end ? pos - gap.length : pos);
     const uint32_t within = static_cast<uint32_t>(at & 4095U);
-    const uint32_t size = static_cast<uint32_t>(MIN(bytes - done, uint64_t(kRootChunkBytes - within)));
-    const uint32_t blocks = (within + size + 4095U) / 4096U;
-    if (hostRead4k(0, at / 4096ULL, blocks, scratch) != kIOReturnSuccess) break;
+    const uint32_t size = static_cast<uint32_t>(MIN(MIN(bytes - done, limit - pos),
+                                                    uint64_t(kRootChunkBytes - within)));
+    if (zero) {
+      memset(scratch + within, 0, size);
+    } else {
+      const uint32_t blocks = (within + size + 4095U) / 4096U;
+      if (hostRead4k(0, at / 4096ULL, blocks, scratch) != kIOReturnSuccess) break;
+    }
     const auto copied = buffer->writeBytes(done, scratch + within, size);
     done += copied;
     if (copied != size) break;
@@ -895,6 +928,8 @@ extern "C" uint64_t marble_ufs_root_read(unsigned index, IOMemoryDescriptor *buf
   return done;
 }
 
+#include "MarbleBootLog.inc"
+
 extern "C" bool marble_ufs_store_open(uint64_t blocks) {
   uint64_t partition = layout.userdataLast - layout.userdataFirst + 1;
   uint64_t image = (layout.imageBytes + 4095) / 4096;
@@ -903,7 +938,9 @@ extern "C" bool marble_ufs_store_open(uint64_t blocks) {
       image + 1024 > partition - blocks - reserve) return false;
   storeFirst = layout.userdataLast + 1 - reserve - blocks;
   storeBlocks = blocks;
-  return hostStoreOpen(storeFirst, blocks);
+  if (logBlocks > reserve || !hostStoreOpen(storeFirst, blocks + logBlocks)) return false;
+  startLog(storeFirst + blocks);
+  return true;
 }
 
 extern "C" bool marble_ufs_store_read(uint64_t block, uint32_t count, void *data) {
