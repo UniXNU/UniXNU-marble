@@ -40,8 +40,10 @@ namespace {
 IOMemoryMap *dpuSmmuMap;
 static uint32_t read32(uintptr_t base,unsigned offset) {return *reinterpret_cast<volatile uint32_t *>(base+offset);}
 static void write32(uintptr_t base,unsigned offset,uint32_t value) {*reinterpret_cast<volatile uint32_t *>(base+offset)=value;}
-// The display bank's stage 1 table: L1, then L2 for the first GiB, then kDpuSlots * kDpuSlotTables L3 tables (one per 2 MiB of a slot).
-constexpr uint32_t kDpuWindow = 0x10000000U, kDpuSlots = MarbleDisplay::slots, kDpuSlotBytes = 32U << 20, kDpuSlotTables = kDpuSlotBytes >> 21;
+// The display bank's stage 1 table: L1, then L2 for the first GiB, then kDpuMapSlots * kDpuSlotTables L3 tables (one per 2 MiB of a slot).
+// Slot kDpuHudSlot is reserved for the optional DMA0 performance overlay (boot-arg marble-hud=1).
+constexpr uint32_t kDpuWindow = 0x10000000U, kDpuSlots = MarbleDisplay::slots, kDpuHudSlot = kDpuSlots, kDpuMapSlots = kDpuSlots + 1, kDpuSlotBytes = 32U << 20, kDpuSlotTables = kDpuSlotBytes >> 21;
+static_assert(128 + kDpuMapSlots * kDpuSlotTables <= 512, "DPU L1 table overflow");
 static uint64_t *gDpuTables;
 static uintptr_t gDpuCb;
 static IOLock *gDpuLock;
@@ -64,7 +66,7 @@ static bool dpuTlbFlush (uintptr_t cb)
 static void dpuEnable (uintptr_t smmu, uintptr_t cb, uint32_t bank, uint32_t oldSctlr)
 {
   (void) smmu;
-  const size_t bytes = (2 + kDpuSlots * kDpuSlotTables) * 4096;
+  const size_t bytes = (2 + kDpuMapSlots * kDpuSlotTables) * 4096;
   IOBufferMemoryDescriptor *tables = IOBufferMemoryDescriptor::inTaskWithOptions (
     kernel_task, static_cast<IOOptionBits> (kIODirectionInOut) | static_cast<IOOptionBits> (kIOMemoryPhysicallyContiguous) |
     static_cast<IOOptionBits> (kIOMemoryMapperNone), bytes, 4096);
@@ -82,7 +84,7 @@ static void dpuEnable (uintptr_t smmu, uintptr_t cb, uint32_t bank, uint32_t old
   l1[0] = pa | 3;
   l1[2] = 0x80000000ULL | attrs | 1;
   l1[3] = 0xc0000000ULL | attrs | 1;
-  for (uint32_t t = 0; t < kDpuSlots * kDpuSlotTables; ++t) l1[(kDpuWindow >> 21) + t] = (pa + (2 + t) * 4096ULL) | 3;
+  for (uint32_t t = 0; t < kDpuMapSlots * kDpuSlotTables; ++t) l1[(kDpuWindow >> 21) + t] = (pa + (2 + t) * 4096ULL) | 3;
   dpuClean (l1, bytes);
   const uint32_t old[5] = {read32 (cb, 0x20), read32 (cb, 0x24), read32 (cb, 0x10), read32 (cb, 0x30), read32 (cb, 0x38)};
   gDpuLiveCb = cb;
@@ -256,7 +258,8 @@ bool configure() {
         if ((mailbox->pipe_mask&(1U<<i)) && !marbleScanoutPipeValid(i,marble_scanout_registers[i],video.v_width,video.v_height,video.v_rowBytes)) {marble_scanout_state[1]=6;return false;}
     }
     scanoutLock=IOLockAlloc();if (!scanoutLock) {marble_scanout_state[1]=7;return false;}
-    auto *mdpMemory=IODeviceMemory::withRange(0xae00000,0x38000);
+    // Cover MDSS through LM0 (0x45000) so DMA0 overlay stage setup matches NativeLegacyDisplay's 0x8f000 MDP window.
+    auto *mdpMemory=IODeviceMemory::withRange(0xae00000,0x90000);
     scanoutMdpMap=mdpMemory ? mdpMemory->map(kIOMapAnywhere|kIOMapInhibitCache) : nullptr;
     OSSafeReleaseNULL(mdpMemory);
     if (!scanoutMdpMap) {marble_scanout_state[1]=8;return false;}
@@ -608,6 +611,32 @@ extern "C" uint32_t native_ufs_dpu_map (unsigned slot, const uint64_t *pages, un
   const bool synced = dpuTlbFlush (gDpuCb);
   IOLockUnlock (gDpuLock);
   return synced ? kDpuWindow + slot * kDpuSlotBytes : 0;
+}
+
+extern "C" uint32_t native_marble_hud_dpu_map(const uint64_t *pages, unsigned count) {
+  if (!gDpuTables || !pages || !count || count > kDpuSlotBytes / 4096) return 0;
+  for (unsigned i = 0; i < count; ++i) if (!pages[i] || (pages[i] & 4095u)) return 0;
+  IOLockLock(gDpuLock);
+  uint64_t *l3 = gDpuTables + 1024 + static_cast<size_t>(kDpuHudSlot) * kDpuSlotTables * 512;
+  const uint64_t attrs = (1ULL << 10) | (1ULL << 6);
+  for (unsigned i = 0; i < kDpuSlotTables * 512; ++i)
+    l3[i] = i < count ? (pages[i] | attrs | 3) : 0;
+  dpuClean(l3, kDpuSlotTables * 4096);
+  const bool synced = dpuTlbFlush(gDpuCb);
+  IOLockUnlock(gDpuLock);
+  return synced ? kDpuWindow + kDpuHudSlot * kDpuSlotBytes : 0;
+}
+
+extern "C" bool native_marble_hud_dpu_ready(void) {
+  return (native_ufs_dpu_state & 0xffff0000U) == 0x80000000U && gDpuTables != nullptr && ready && scanoutMdp != nullptr;
+}
+
+extern "C" volatile uint32_t *native_marble_hud_mdp(void) {
+  return (ready && scanoutMdp) ? (scanoutMdp + 0x1000 / 4) : nullptr;
+}
+
+extern "C" uint32_t native_marble_hud_dpu_fsr(void) {
+  return gDpuLiveCb ? read32(gDpuLiveCb, 0x58) : 0;
 }
 
 // Board binding for Sheng's native scanout; firmware supplies the active pipes.

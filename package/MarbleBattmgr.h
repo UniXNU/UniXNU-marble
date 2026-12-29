@@ -81,6 +81,7 @@ uint32_t marble_battmgr_enable_request(uint8_t out[MARBLE_BATTMGR_ENABLE_BYTES])
 void marble_battmgr_refresh(MarbleBattmgr *b, int slow);
 /* One measured current for the gas-gauge logger; shares the request queue. */
 void marble_battmgr_sample(MarbleBattmgr *b);
+void marble_battmgr_sample_power(MarbleBattmgr *b);
 /* The next request: an input current limit due after the last cycle, else the running cycle's next field; 0 when nothing is to be
  * sent now (one in flight, or nothing due). */
 uint32_t marble_battmgr_next(MarbleBattmgr *b, uint8_t out[MARBLE_BATTMGR_REQUEST_BYTES]);

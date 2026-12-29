@@ -66,7 +66,19 @@ static void skip_to_wanted(MarbleBattmgr *b)
 static void advance(MarbleBattmgr *b)
 {
     b->in_flight = 0;
-    b->cursor = b->sample_only ? BmFields : b->cursor + 1;
+    if (b->sample_only == 1) {
+        b->cursor = BmFields;
+    } else if (b->sample_only == 2) {
+        /* Fast HUD power sample: battery V/I and USB V/I only. */
+        static const uint8_t kPowerSeq[] = {BmVoltage, BmCurrent, BmUsbVoltage, BmUsbCurrent};
+        uint8_t next = BmFields;
+        for (unsigned i = 0; i + 1 < sizeof(kPowerSeq); ++i) {
+            if (b->cursor == kPowerSeq[i]) { next = kPowerSeq[i + 1]; break; }
+        }
+        b->cursor = next;
+    } else {
+        b->cursor = b->cursor + 1;
+    }
     skip_to_wanted(b);
 }
 
@@ -88,6 +100,16 @@ void marble_battmgr_sample(MarbleBattmgr *b)
     b->sample_only = 1;
     b->cycle_valid = 0;
     b->cursor = BmCurrent;
+    b->in_flight = 0;
+}
+
+void marble_battmgr_sample_power(MarbleBattmgr *b)
+{
+    if (b->cursor != NO_CYCLE) {b->sample_wanted = 2; return;}
+    b->sample_wanted = 0;
+    b->sample_only = 2;
+    b->cycle_valid = 0;
+    b->cursor = BmVoltage;
     b->in_flight = 0;
 }
 
@@ -190,8 +212,10 @@ static int finish(MarbleBattmgr *b)
         const int slow = b->refresh_wanted == 2;
         b->refresh_wanted = 0;
         marble_battmgr_refresh(b, slow);
-    } else if (b->sample_wanted) {
+    } else if (b->sample_wanted == 1) {
         marble_battmgr_sample(b);
+    } else if (b->sample_wanted == 2) {
+        marble_battmgr_sample_power(b);
     }
     return result;
 }

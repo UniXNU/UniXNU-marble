@@ -232,13 +232,17 @@ extern "C" volatile int32_t native_slpi_stats[16], native_ssc_stats[16], native_
 extern "C" int32_t native_slpi_survey[2][10];
 extern "C" char native_adsp_text[96], native_qrtr_text[96];
 extern "C" void marble_sensor_hid_stats(unsigned *out) __attribute__((weak_import));
+extern "C" void marble_hud_report(char *, unsigned) __attribute__((weak_import));
+extern "C" bool native_gop_scanout_is_parked(void) __attribute__((weak_import));
 extern "C" volatile uint32_t marble_motion_panel[12] __attribute__((weak_import));
 class MarbleBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(MarbleBattery)
     IOWorkLoop *loop = nullptr;
     IOTimerEventSource *request = nullptr, *refresh = nullptr;
     IOTimerEventSource *gaugeTimer = nullptr;
+    IOTimerEventSource *hudPowerTimer = nullptr;
     IOTimerEventSource *ucsiTimer = nullptr;
+    bool hudFastPoll = false;
     QcomUcsi ucsi = {};
     uint8_t ucsiOutput[QCOM_UCSI_MAX_MESSAGE];
     IOInterruptEventSource *inbox = nullptr;
@@ -504,6 +508,7 @@ class MarbleBattery : public IOPMPowerSource {
                 marble_battmgr_refresh(&self->bm, 1);
                 self->pump();
                 self->refresh->setTimeoutMS(kRefreshMs);
+                if (self->hudFastPoll && self->hudPowerTimer) self->hudPowerTimer->setTimeoutMS(1500);
                 if (__atomic_load_n(&gaugeUsers, __ATOMIC_ACQUIRE)) self->gaugeTimer->setTimeoutMS(1000);
             }
             if (!up && self->wasUp) {
@@ -512,6 +517,7 @@ class MarbleBattery : public IOPMPowerSource {
                 IOSimpleLockUnlock(gaugeLock);
                 self->request->cancelTimeout();self->ucsiTimer->cancelTimeout();self->ucsi={};
                 self->gaugeTimer->cancelTimeout();
+                if (self->hudPowerTimer) self->hudPowerTimer->cancelTimeout();
                 marble_battmgr_init(&self->bm); self->bm.sdp_limit_ua = self->sdpLimit;
             }
             self->wasUp = up;
@@ -544,7 +550,15 @@ class MarbleBattery : public IOPMPowerSource {
                 continue;
             }
             const bool currentRead = self->bm.in_flight && self->bm.cursor == BmCurrent;
+            const bool hudSample = self->bm.sample_only == 2;
             const int result = marble_battmgr_receive(&self->bm, data, length);
+            if (hudSample && result == BmSampleDone) {
+                // Fast HUD power path: refresh live mV/mA/USB telemetry without waking powerd.
+                if (self->bm.valid & (1u << BmVoltage)) native_battery_stats[2] = self->bm.value[BmVoltage] / 1000;
+                if (self->bm.valid & (1u << BmCurrent)) native_battery_stats[3] = -self->bm.value[BmCurrent] / 1000;
+                if (self->bm.valid & (1u << BmUsbVoltage)) native_charger_stats[5] = self->bm.value[BmUsbVoltage];
+                if (self->bm.valid & (1u << BmUsbCurrent)) native_charger_stats[6] = self->bm.value[BmUsbCurrent];
+            }
             if (currentRead && (result == BmAnswer || result == BmCycleDone || result == BmSampleDone) &&
                 (self->bm.valid & (1u << BmCurrent))) {
                 MarbleBatterySnapshot sample;
@@ -573,6 +587,16 @@ class MarbleBattery : public IOPMPowerSource {
         marble_battmgr_sample(&self->bm);
         self->handle(BmAnswer);
         sender->setTimeoutMS(1000);
+    }
+    static void hudPowerAction(OSObject *owner, IOTimerEventSource *sender) {
+        auto *self = OSDynamicCast(MarbleBattery, owner);
+        if (!self || !self->wasUp || !self->hudFastPoll) return;
+        const bool parked = &native_gop_scanout_is_parked && native_gop_scanout_is_parked();
+        if (!parked) {
+            marble_battmgr_sample_power(&self->bm);
+            self->handle(BmAnswer);
+        }
+        sender->setTimeoutMS(parked ? 5000 : 1500);
     }
     static void refreshAction(OSObject *owner, IOTimerEventSource *sender) {
         MarbleBattery *self = OSDynamicCast(MarbleBattery, owner);
@@ -618,6 +642,11 @@ public:
             native_marble_touch_report(touchText, sizeof(touchText));
             self->setProperty("MarbleTouchStatus", touchText);
         }
+        if (marble_hud_report) {
+            char hudText[256] = {};
+            marble_hud_report(hudText, sizeof(hudText));
+            self->setProperty("MarbleHudStatus", hudText);
+        }
         self->setProperty("GasGaugeDeviceReady", gaugeNode != nullptr);
         self->setProperty("GasGaugeSampleCount", gaugeProducer, 32);
         self->setProperty("GasGaugeLoggingClients",
@@ -646,16 +675,19 @@ public:
         if (request) request->cancelTimeout();
         if (refresh) refresh->cancelTimeout();
         if (gaugeTimer) gaugeTimer->cancelTimeout();
+        if (hudPowerTimer) hudPowerTimer->cancelTimeout();
         if (ucsiTimer) ucsiTimer->cancelTimeout();
         if (loop) {
             if (inbox) loop->removeEventSource(inbox);
             if (request) loop->removeEventSource(request);
             if (refresh) loop->removeEventSource(refresh);
             if (gaugeTimer) loop->removeEventSource(gaugeTimer);
+            if (hudPowerTimer) loop->removeEventSource(hudPowerTimer);
             if (ucsiTimer) loop->removeEventSource(ucsiTimer);
         }
         OSSafeReleaseNULL(inbox); OSSafeReleaseNULL(request); OSSafeReleaseNULL(refresh); OSSafeReleaseNULL(loop);
         OSSafeReleaseNULL(ucsiTimer);
+        OSSafeReleaseNULL(hudPowerTimer);
         OSSafeReleaseNULL(gaugeTimer);
         if (ringLock) {IOSimpleLockFree(ringLock); ringLock = nullptr;}
         IOPMPowerSource::free();
@@ -677,6 +709,15 @@ public:
             loop->addEventSource(gaugeTimer) != kIOReturnSuccess ||
             loop->addEventSource(ucsiTimer) != kIOReturnSuccess)
             return false;
+        unsigned hudArg = 0;
+        hudFastPoll = PE_parse_boot_argn("marble-hud", &hudArg, sizeof(hudArg)) && hudArg == 1;
+        if (hudFastPoll) {
+            hudPowerTimer = IOTimerEventSource::timerEventSource(this, &MarbleBattery::hudPowerAction);
+            if (!hudPowerTimer || loop->addEventSource(hudPowerTimer) != kIOReturnSuccess) {
+                OSSafeReleaseNULL(hudPowerTimer);
+                hudFastPoll = false;
+            }
+        }
         native_battery_stats[0] = 1;
         const MarbleAdspClient client = {&MarbleBattery::dspState, &MarbleBattery::dspReceive};
         channel = marble_adsp_channel ? marble_adsp_channel("PMIC_RTR_ADSP_APPS", 1024, 4, 0, &client, this) : nullptr;

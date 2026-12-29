@@ -25,6 +25,7 @@ extern "C" IOService *native_legacy_display_allocate(void);
 extern "C" void native_marble_charging_start(void);
 extern "C" void native_marble_backlight_start(void);
 extern "C" void native_marble_hid_start(void);
+extern "C" void native_marble_hud_start(void);
 extern "C" void native_marble_gpu_start(void);
 extern "C" int native_marble_gpu_wait(void);
 extern "C" IOService *native_gop_presenter_create(void);
@@ -477,5 +478,6 @@ void native_marble_display_start(void)
     native_keyevents_start();
     native_marble_charging_start();
     native_marble_hid_start();
+    native_marble_hud_start();
 }
 }

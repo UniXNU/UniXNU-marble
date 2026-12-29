@@ -5,6 +5,11 @@
 #include "MarbleDisplaySlots.h"
 #include "MarbleUbwc.h"
 
+extern "C" bool marble_hud_mix_layer(volatile uint32_t *mdp, uint32_t stage,
+                                     uint32_t *stages, uint32_t *ext,
+                                     uint32_t *fetch, uint32_t *flush) __attribute__((weak_import));
+extern "C" bool marble_hud_detach_layer(volatile uint32_t *mdp) __attribute__((weak_import));
+
 namespace MarbleDisplay {
 struct Plane {
     int slot = -1;
@@ -141,7 +146,8 @@ struct Mixer {
         for(auto off:routeRegs) m[ctl+off/4]=route[n++];
         m[lm+2]=border[0]; m[lm+4]=border[1];
         for(unsigned i=0;i<8;i++) m[lm+(0x20+(3+i/2)*0x18)/4+i%2]=blend[i];
-        const auto flush=mask|(1u<<6)|(1u<<17)|1u;
+        uint32_t flush=mask|(1u<<6)|(1u<<17)|1u;
+        if (&marble_hud_detach_layer && marble_hud_detach_layer(m)) flush|=(1u<<11);
         mask=0; live=false;
         return flush;
     }
@@ -191,13 +197,16 @@ struct Mixer {
             p[0x1c/4]=u.active?l.iova:0;
             p[0x20/4]=0;
         }
+        uint32_t hudFlush=0;
         if(!fast) {
             auto expand=[](uint32_t x) {return ((x&255u)<<4)|((x&255u)>>4);};
             mix[2]=expand(bg>>8)|(expand(bg)<<16);
             mix[4]=(bg&0xffffffu)?expand(bg>>16)|(expand(bg>>24)<<16):0;
+            if(&marble_hud_mix_layer)
+                marble_hud_mix_layer(m,stage,&stages,&ext,&fetch,&hudFlush);
             c[0]=stages; c[0x40/4]=ext; c[0x70/4]=0; c[0xa0/4]=0; c[0xfc/4]=fetch;
         }
-        const uint32_t flush=next|(fast && next?0u:mask|(1u<<6)|(1u<<17));
+        const uint32_t flush=next|hudFlush|(fast && next?0u:mask|(1u<<6)|(1u<<17));
         lastBg=bg; mask=next; live=true;
         return flush;
     }
