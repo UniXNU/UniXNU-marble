@@ -22,10 +22,13 @@ LATE = {'MarbleBattery', 'MarbleBootWatchdog', 'MarbleUsb', 'NativeHomeInput',
         'MarbleWifiNet', 'NativeAES', 'NativeKeyStoreEvents', 'MarbleRootDisk',
         'IOBlockStorageDevice', 'VtParavirt', 'coachz_baseband', 'MarbleCodecDevice'}
 INCLUDES = [PKG/'MarblePkg/Include', SRC/'ArmSmmu4K', SRC/'Ath12kWifi/include',
-            SRC/'QcomGeniSpi', IRIS/'include', IRIS/'shim', IRIS/'kernel', LINUX]
+            SRC/'QcomGeniSpi', SRC/'QcaBluetooth/include', SRC/'QcaBluetooth/src',
+            SRC/'QcaBluetooth/shim', SRC/'QcaBluetooth/out/linux',
+            IRIS/'include', IRIS/'shim', IRIS/'kernel', LINUX]
 
 
 def board_sources():
+    subprocess.run([sys.executable, SRC/'QcaBluetooth/tools/prepare-linux.py'], check=True)
     for record in sorted(BOOT.glob('*.command.json')):
         old = Path(json.loads(record.read_text())['source'])
         group = old.parent.name
@@ -42,8 +45,10 @@ def board_sources():
             continue
         if old.stem == 'MarbleCpuPowerProfile':
             source = PKG/'MarbleCpuSleep.c'
-        if old.stem.startswith(('MarbleBluetooth', 'qbt_', 'btqca')):
-            continue
+        if old.stem.startswith('qbt_'):
+            source = SRC/'QcaBluetooth/src'/old.name
+        elif old.stem == 'btqca':
+            source = SRC/'QcaBluetooth/out/linux'/old.name
         if old.stem == 'MarbleUiPolicy27':
             source = PKG/'runtime/MarbleUiPolicy27.c'
         elif group.endswith(('-runtime', '-display', '-ioav')) or old.stem in ('MarbleSurfaceClock', 'MarbleSystemOS', 'MarbleUiPolicy'):
@@ -76,6 +81,8 @@ def compile_unit(pair, cellular, incremental=False):
         flags += ['-DMARBLE_VOICE_INPUTS=1', '-Oz']
     if source.stem == 'coachz_baseband':
         flags += ['-DCBS_CHIP_ID=0x001FE0E1u', '-Oz']
+    if source.stem.startswith(('MarbleBluetooth', 'qbt_', 'btqca')):
+        flags += ['-Oz']
     if source.stem == 'MarbleCodecDevice':
         return k.compile_source(record, source, flags, late_init=True, audio_slots=slots, incremental=incremental)
     if source.stem == 'MarbleBootWatchdog':

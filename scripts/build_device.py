@@ -151,8 +151,10 @@ def finish_kernel(fileset):
 
 ANALYSIS_JOBS = {'com.apple.mediaanalysisd', 'com.apple.mediaanalysisd.service',
                  'com.apple.photoanalysisd',
-                 'com.apple.bluetoothd', 'com.apple.bluetoothuserd',
-                 'com.apple.bluetoothaudiod', 'com.apple.sensorkitd'}
+                 'com.apple.PerfPowerServices', 'com.apple.fileindexerd',
+                 'com.apple.modelcatalogd', 'com.apple.ospredictiond',
+                 'com.apple.triald', 'com.apple.intelligenceplatformd',
+                 'com.apple.sensorkitd'}
 
 
 def register_posters(cache, files):
@@ -209,6 +211,68 @@ def stock_launchd():
     return plistlib.loads((system/'System/Library/xpc/launchd.plist').read_bytes())
 
 
+def stage_bluetooth(files, cache):
+    """Build and stage QcaBluetooth userland (BlueTool, QcaBTType0.dylib, 24C101 bluetoothd) and WCN6855 firmware."""
+    qca_dir = DEVICE / 'shared/sources/QcaBluetooth'
+    bt_out = runtime / 'bluetooth-userland'
+    py = WORKSPACE / 'tools/marble-build/venv/bin/python'
+    if not py.is_file():
+        py = Path(sys.executable)
+    subprocess.run([str(py), str(qca_dir / 'tools/build-userland.py'), str(bt_out),
+                    '--bluetoothd', str(system / 'usr/sbin/bluetoothd'),
+                    '--os', 'ios27-24c101', '--pagesize', str(PAGE_SIZE)], check=True)
+    bt_report = json.loads((bt_out / 'report.json').read_text())
+    bt_hashes = []
+    for rel, meta in bt_report['files'].items():
+        src = bt_out / rel
+        if digest(src) != meta['sha256']:
+            raise ValueError(f'Bluetooth userland SHA mismatch: {rel}')
+        bt_hashes.append(meta['cdhash'])
+    files['bluetooth-lib/QcaBTType0.dylib'] = (0o755, (bt_out / 'lib/QcaBTType0.dylib').read_bytes())
+    files['bluetooth-bin/BlueTool'] = (0o755, (bt_out / 'bin/BlueTool').read_bytes())
+    files['bluetooth-bin/bluetoothd'] = (0o755, (bt_out / 'bin/bluetoothd').read_bytes())
+    marker = json.dumps({'native_input_sha256': bt_report['native_input_sha256'],
+                         'files': {k: v['sha256'] for k, v in bt_report['files'].items()}},
+                        sort_keys=True).encode() + b'\n'
+    files['bluetooth-bin/QcaBluetooth.runtime'] = (0o644, marker)
+    manifest = json.loads((DEVICE / 'firmware/bluetooth/manifest.json').read_text())
+    fw_src = DEVICE / '.cache/firmware/marble/qca'
+    if not fw_src.is_dir():
+        raise FileNotFoundError(f'Missing marble Bluetooth firmware cache: {fw_src}')
+    for name, expected in sorted(manifest['files'].items()):
+        blob = (fw_src / name).read_bytes()
+        if len(blob) != expected['bytes'] or hashlib.sha256(blob).hexdigest() != expected['sha256']:
+            raise ValueError(f'Bluetooth firmware mismatch: {name}')
+        files[f'firmware/qca/{name}'] = (0o644, blob)
+    job = cache['LaunchDaemons']['/System/Library/LaunchDaemons/com.apple.BlueTool.plist']
+    job.update(bt_report['launchd_job_overrides']['com.apple.BlueTool'])
+    qbt_stat_src = DEVICE / 'scripts/qbt_stat.c'
+    if qbt_stat_src.is_file():
+        from marble_native_metal import sign_binary
+        qbt_stat_bin = bt_out / 'bin/qbt-stat'
+        subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64e-apple-ios27.0',
+                        '-O2', '-Wall', '-Wextra', '-Werror', '-framework', 'CoreFoundation',
+                        str(qbt_stat_src), '-o', str(qbt_stat_bin)],
+                       check=True)
+        stat_hash = sign_binary(qbt_stat_bin, 'org.unixnu.marble.qbt-stat', pagesize=PAGE_SIZE)
+        files['bin/qbt-stat'] = (0o755, qbt_stat_bin.read_bytes())
+        bt_hashes.append(stat_hash)
+    da_stub_src = DEVICE / 'scripts/deviceaccess_stub.c'
+    if da_stub_src.is_file():
+        from marble_native_metal import sign_binary
+        da_stub_bin = bt_out / 'bin/deviceaccess-stub'
+        subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64e-apple-ios27.0',
+                        '-O2', '-Wall', '-Wextra', '-Werror',
+                        str(da_stub_src), '-o', str(da_stub_bin)],
+                       check=True)
+        da_hash = sign_binary(da_stub_bin, 'org.unixnu.marble.deviceaccess-stub', pagesize=PAGE_SIZE)
+        files['bin/deviceaccess-stub'] = (0o755, da_stub_bin.read_bytes())
+        bt_hashes.append(da_hash)
+    return bt_hashes, dict(files=len(bt_report['files']), firmware=len(manifest['files']),
+                           cdhashes=bt_hashes, native_uuid=bt_report['native_uuid'],
+                           native_input_sha256=bt_report['native_input_sha256'])
+
+
 def configure_jobs(data):
     cache = stock_launchd()
     source = plistlib.loads(data)['LaunchDaemons']
@@ -223,6 +287,27 @@ def configure_jobs(data):
         key = '/System/Library/LaunchDaemons/' + label + '.plist'
         if jobs.pop(key)['Label'] != label:
             raise ValueError(key)
+    # deviceaccessd aborts in SwiftData.ModelContainer.init on boot and launchd
+    # throttles it to 320s, deadlocking Preferences on synchronous XPC to
+    # com.apple.DeviceAccess.xpc when opening Settings -> Bluetooth; removing
+    # the service outright causes Preferences and audioaccessoryd to spin at
+    # ~500 Hz retrying the lookup. Serve a minimal immediate responder instead.
+    da_key = '/System/Library/LaunchDaemons/com.apple.deviceaccessd.plist'
+    if da_key in jobs:
+        jobs[da_key] = {
+            'Label': 'com.apple.deviceaccessd',
+            'Program': '/usr/libexec/deviceaccess-stub',
+            'ProgramArguments': ['/usr/libexec/deviceaccess-stub'],
+            'MachServices': {'com.apple.DeviceAccess.xpc': True},
+            'POSIXSpawnType': 'Adaptive',
+            'UserName': 'mobile',
+        }
+    for label in ('com.apple.backboardd', 'com.apple.SpringBoard'):
+        key = '/System/Library/LaunchDaemons/' + label + '.plist'
+        if key in jobs:
+            env = dict(jobs[key].get('EnvironmentVariables') or {})
+            env['CA_DISABLE_APT'] = '1'
+            jobs[key]['EnvironmentVariables'] = env
     return cache
 
 
@@ -366,7 +451,7 @@ def runtime_build(compiler):
     if not hal.is_dir():
         raise FileNotFoundError(hal)
     for path in hal.rglob('*'):
-        if path.is_file() and path.relative_to(hal).parts[0] != 'BTAudioHALPlugin.driver':
+        if path.is_file():
             files['wired-hal/'+str(path.relative_to(hal))] = (path.stat().st_mode & 0o777, path.read_bytes())
     required = {
         'bin/marble-cellular', 'bin/unixnu-wpa_supplicant',
@@ -421,6 +506,8 @@ def runtime_build(compiler):
             mode = 0o755 if (rel == 'NativeAdrenoMetal' or rel.endswith('.dylib')) else 0o644
             files[bundle + rel] = (mode, path.read_bytes())
     cache = configure_jobs(files['xpc/launchd.plist'][1])
+    bt_hashes, bt_info = stage_bluetooth(files, cache)
+    info['bluetooth'] = bt_info
     from marble_ssh import install_ssh
     install_ssh(files, cache, resigned_added)
     info['poster_providers'] = register_posters(cache, files)
@@ -451,7 +538,7 @@ def runtime_build(compiler):
     records = {row for row in records if row[:20] not in retired}
     for h in resigned_added:
         records.add(h + bytes([2,0,0,0]))
-    for h in (identity, ui_hash, nm_cdhash, sig['cdhash']):
+    for h in (identity, ui_hash, nm_cdhash, sig['cdhash'], *bt_hashes):
         records.add(bytes.fromhex(h)+bytes([2,0,0,0]))
     body = b''.join(sorted(records))
     owner.write_bytes(struct.pack('<I16sI',2,hashlib.sha256(body).digest()[:16],len(records))+body)

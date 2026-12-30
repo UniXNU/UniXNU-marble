@@ -162,12 +162,78 @@ static int retireSystemAppRequest(proc_t process, user_addr_t scratch)
     return error;
 }
 
+static int migrateAptCache(proc_t process, user_addr_t scratch)
+{
+    const char *marker = "/private/var/db/marble-display-apt-v1";
+    int error = exists(marker);
+    if (!error) return 0;
+    if (error != ENOENT) return error;
+    error = refreshDisplayCache(process, scratch, 1);
+    if (error) return error;
+    error = copyout(marker, scratch, strlen(marker) + 1);
+    if (error) return error;
+    struct open_args request = {.path = scratch, .flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, .mode = 0600};
+    int32_t result = 0;
+    error = open(process, &request, &result);
+    if (error) return error;
+    int fd = result;
+    struct fsync_args sync = {.fd = fd};
+    error = fsync(process, &sync, &result);
+    struct close_args close_request = {.fd = fd};
+    int close_error = sys_close(process, &close_request, &result);
+    printf("MarbleDisplay: apt cache refresh=%d/%d\n", error, close_error);
+    return error ? error : close_error;
+}
+
+static int migrateBluetoothCache(proc_t process, user_addr_t scratch)
+{
+    unsigned bluetooth = 0;
+    if (!PE_parse_boot_argn("bluetooth", &bluetooth, sizeof(bluetooth)) || bluetooth != 1)
+        return 0;
+    const char *marker = "/private/var/db/marble-bluetooth-gestalt-v2";
+    int error = exists(marker);
+    if (!error) return 0;
+    if (error != ENOENT) return error;
+    static const char *paths[] = {
+        "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist",
+        "/private/var/mobile/Library/Preferences/com.apple.MobileGestalt.plist",
+        "/private/var/mobile/Library/Preferences/com.apple.mobilegestalt.plist"
+    };
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        char backup[256];
+        snprintf(backup, sizeof(backup), "%s.marble-before-bluetooth-v2", paths[i]);
+        int e = exists(paths[i]);
+        if (e == ENOENT) continue;
+        if (!e) e = move(process, scratch, paths[i], backup);
+        printf("MarbleBluetooth: gestalt cache=%s status=%d\n", paths[i], e);
+        if (e) return e;
+    }
+    error = copyout(marker, scratch, strlen(marker) + 1);
+    if (!error) {
+        struct open_args request = {.path = scratch, .flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, .mode = 0600};
+        int32_t result = 0;
+        error = open(process, &request, &result);
+        if (!error) {
+            int fd = result;
+            struct fsync_args sync = {.fd = fd};
+            error = fsync(process, &sync, &result);
+            struct close_args close_request = {.fd = fd};
+            int close_error = sys_close(process, &close_request, &result);
+            if (!error) error = close_error;
+        }
+    }
+    printf("MarbleBluetooth: gestalt refresh=%d\n", error);
+    return error;
+}
+
 int native_marble_setup_policy(proc_t process, user_addr_t scratch)
 {
     int app_error = retireSystemAppRequest(process, scratch);
     if (app_error) return app_error;
     int display_error = migrateNativeDisplay(process, scratch);
+    if (!display_error) display_error = migrateAptCache(process, scratch);
     if (!display_error) display_error = refreshDisplayCache(process, scratch, 0);
+    if (!display_error) display_error = migrateBluetoothCache(process, scratch);
     if (display_error) return display_error;
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("marble-skip-setup", &enabled, sizeof(enabled)) || enabled != 1) return 0;

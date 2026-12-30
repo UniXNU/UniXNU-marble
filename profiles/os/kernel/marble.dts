@@ -7,4 +7,14 @@
 &cpu6 { status = "okay"; };
 &cpu7 { status = "okay"; };
 &gic { unixnu,adt-name = "intc"; redistributor-stride = /bits/ 64 <0x40000>; };
-/ { cpus { timebase-frequency = <19200000>; }; };
+/ {
+    cpus { timebase-frequency = <19200000>; };
+    bluetooth {
+        device_type = "bluetooth";
+        compatible = "qcom,wcn6855-bt";
+        unixnu,adt-name = "bluetooth";
+        transport-encoding = <1>;
+        transport-speed = <3000000>;
+        status = "okay";
+    };
+};

@@ -19,6 +19,7 @@ static boolean_t marble_own_executable_directory(proc_t process, const char *pat
     const char *expected;
     if (!strcmp(name, "driverkitd")) expected = "/usr/libexec/driverkitd";
     else if (!strcmp(name, "audiomxd")) expected = "/usr/libexec/audiomxd";
+    else if (!strcmp(name, "bluetoothuserd")) expected = "/usr/libexec/bluetoothuserd";
     else return FALSE;
     vnode_t executable = proc_getexecutablevnode(process);
     if (!executable) return FALSE;

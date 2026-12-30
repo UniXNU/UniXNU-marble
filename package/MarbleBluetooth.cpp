@@ -10,6 +10,7 @@
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include <sys/errno.h>
+#include <sys/sysctl.h>
 #include <stdarg.h>
 #include "qbt.h"
 #include "qbt_geni.h"
@@ -49,8 +50,27 @@ volatile uint32_t native_bluetooth_processes[4];
 /* log-bluetooth=2: printable runs in controller output, which carry its assert text. */
 char *volatile native_bluetooth_boot_text;
 volatile uint32_t native_bluetooth_boot_text_length;
+/* In-band sleep: wake indications sent, wake acknowledgements sent, sleep indications sent, clock stops undone by a wake
+ * inside the stop, writes an idle UART refused, interrupts of the shared line that found the wake disarmed, RX stop timeouts, wakes taken. */
+volatile uint64_t native_bluetooth_ibs[8];
+/* Per HCI discovery command: sent, completed, status; then received report counts. */
+volatile uint32_t native_bluetooth_discovery[18];
+uint8_t native_bluetooth_last_2043[64];
+volatile uint32_t native_bluetooth_last_2043_len;
+volatile uint32_t native_bluetooth_opcode_stats[16][4];
 }
 namespace {
+static const uint16_t kDiagOpcodes[16] = {
+    0x0c03, 0x0c6d, 0x2001, 0x2005,
+    0x2006, 0x200b, 0x200c, 0x200d,
+    0x200f, 0x2010, 0x2011, 0x2014,
+    0x2035, 0x2036, 0x2041, 0x2043,
+};
+static int diagOpcodeIndex(unsigned op) {
+    for (unsigned i = 0; i < 16; ++i)
+        if (kDiagOpcodes[i] == op) return (int)i;
+    return -1;
+}
 struct Region {IOMemoryMap *map;volatile uint32_t *va;};
 struct Bluetooth {
     Region gcc,uart,wrapper,tlmm,smmu;
@@ -65,9 +85,16 @@ struct Bluetooth {
     uint64_t aclHandles[64];
     unsigned aclHandleCount;
     uint32_t pending,rx_wake,power_request,started;
+    uint32_t awdl_coex_want,awdl_coex_applied;
+    volatile uint32_t sleep_requested,sleep_seq,sleep_acked;
     unsigned log,baud,keepUartClock;
     uint8_t address[6];
+    uint32_t lastFault[4];
+    uint32_t lastFifoWc;
+    uint64_t txStallSinceNs;
+    uint64_t txStallDeadlineNs;
     bool resources,powered,gated,clocked,serial_irq,wake_irq,service,initializing,loopback;
+    bool sleep_quiesced,sleep_gated_by_us;
     uint8_t loop_rx[16];unsigned loop_length;
 } bt;
 constexpr unsigned kRx=79,kBtEnable=81,kSwCtrl=82,kXo=204;
@@ -152,6 +179,11 @@ void traceHci(void *,bool tx,uint8_t type,const uint8_t *p,size_t n) {
     }
     if(tx && type==1 && n>=3) {
         unsigned op=p[0]|unsigned(p[1])<<8;
+        int d = diagOpcodeIndex(op);
+        if (d >= 0) {
+            __atomic_add_fetch(&native_bluetooth_opcode_stats[d][0], 1u, __ATOMIC_RELAXED);
+            native_bluetooth_opcode_stats[d][3] = (uint32_t)__atomic_load_n(&native_bluetooth_link_event_count, __ATOMIC_RELAXED) + 1u;
+        }
         if (!initializationOpcode(op) && !connectionOpcode(op)) return;
         const bool hasHandle = op == 0x0406 || op == 0x0411 || op == 0x0413 ||
             op == 0x1408 || op == 0x2013 || op == 0x2016 || op == 0x2019;
@@ -184,6 +216,9 @@ void traceHci(void *,bool tx,uint8_t type,const uint8_t *p,size_t n) {
             flags = p[5] | (unsigned(p[6]) << 8) | (unsigned(p[7]) << 16) |
                 (unsigned(p[9]) << 24);
         } else if (op == 0x2043 && n >= 29) {
+            uint32_t copy = n < sizeof(native_bluetooth_last_2043) ? (uint32_t)n : (uint32_t)sizeof(native_bluetooth_last_2043);
+            memcpy(native_bluetooth_last_2043, p, copy);
+            __atomic_store_n(&native_bluetooth_last_2043_len, copy, __ATOMIC_RELEASE);
             // Initiator policy, own address type and PHY mask. Omit peer address.
             flags = p[3] | (unsigned(p[4]) << 8) | (unsigned(p[12]) << 16);
         } else if ((op == 0x2042 || op == 0x200c) && n >= 5) {
@@ -195,6 +230,11 @@ void traceHci(void *,bool tx,uint8_t type,const uint8_t *p,size_t n) {
     unsigned ev=p[0],handle=0,status=0,flags=0;
     if((ev==0x0e || ev==0x0f) && n>=6) {
         unsigned at=ev==0x0e?3:4,op=p[at]|unsigned(p[at+1])<<8;
+        int d = diagOpcodeIndex(op);
+        if (d >= 0) {
+            __atomic_add_fetch(&native_bluetooth_opcode_stats[d][1], 1u, __ATOMIC_RELAXED);
+            native_bluetooth_opcode_stats[d][2] = p[ev==0x0e?5:2];
+        }
         if (!initializationOpcode(op) && !connectionOpcode(op)) return;
         if (op == 0x0c03 && ev == 0x0e && !p[5]) resetAclHandles();
         linkEvent(0,op,0,p[ev==0x0e?5:2],ev,(unsigned)n-2);return;
@@ -267,8 +307,12 @@ void pin(unsigned gpio,uint32_t cfg,int output=-1) {
 }
 void rxIrq(void *) {
     volatile uint32_t *r=bt.tlmm.va+kRx*4096/4;
-    if (!(r[2] & 1) || !(r[3] & 1)) return;
+    if(!(r[3]&1))return;
+    /* Raw status stays on after the wake is disarmed, so every UART start bit latches it again, and each pin of the
+     * shared TLMM summary line calls this handler. Only the armed interrupt is a wake. */
+    if(!(r[2]&1)){native_bluetooth_ibs[5]=native_bluetooth_ibs[5]+1;return;}
     r[2]&=~1u;r[3]=0;barrier();
+    native_bluetooth_ibs[7]=native_bluetooth_ibs[7]+1;
     __atomic_store_n(&bt.rx_wake,1u,__ATOMIC_RELEASE);wake(nullptr);
 }
 void disarmRxWake(){bt.tlmm.va[(kRx*4096+8)/4]&=~1u;bt.tlmm.va[(kRx*4096+12)/4]=0;pin(kRx,3u|(1u<<2));}
@@ -322,10 +366,13 @@ void pump(void *) {
         native_bluetooth_boot_state[11]=(uint32_t)stats.hardware_errors|((uint32_t)stats.last_hardware_error<<8)|((uint32_t)stats.tlv_final_status<<16);
     }
     if (__atomic_exchange_n(&bt.rx_wake, 0u, __ATOMIC_ACQ_REL) && bt.powered) {
-        // Resume the UART on the GPIO edge. The peer retries its actual WAKE_IND
-        // if the receiver missed the first byte while the serial clock was off.
         bt.rxWakeUntil = nowNs(nullptr) + kRxWakeGraceNs;
         qbt_rx_wake(bt.core);
+        /* The GPIO consumed the first IBS wake byte while the UART was gated. It counts as received, so a clock stop
+         * in progress (quiesce() pumps too) sees it and backs out. */
+        const uint8_t wakeByte = 0xfd;
+        bt.rx_sequence++;
+        (void)qbt_receive(bt.core, &wakeByte, 1);
     }
     if(!bt.gated) {
         if(qbt_geni_service(&bt.geni))wake(nullptr);
@@ -405,6 +452,13 @@ bool address() {
         if(node && wire==1 && baud==kOperatingBaud) {
             published=chosen->setProperty("mac-address-bluetooth0",bt.address,6) &&
                 node->setProperty("local-mac-address",bt.address,6);
+            IORegistryEntry *product=IORegistryEntry::fromPath("/product",gIODTPlane);
+            if(product) {
+                uint32_t one=1;
+                if(!product->getProperty("bluetooth-le"))
+                    product->setProperty("bluetooth-le",&one,sizeof(one));
+                product->release();
+            }
             if(published && !bt.radio) {
                 IOService *radio=new IOService;
                 if(radio && radio->init()) {
@@ -449,14 +503,47 @@ int resources() {
 }
 int stopEngine() {
     irqMask(nullptr,true);uwr(nullptr,0xe1c,0);
-    if((urd(nullptr,0x40)&0x1001) || (urd(nullptr,0xe40)&3)) {
+    // Disable CTS flow control so a stalled controller cannot keep TX FIFO latched across reset.
+    uwr(nullptr,0x25c,urd(nullptr,0x25c)|2u);
+    if((urd(nullptr,0x40)&0x1001) || (urd(nullptr,0xe40)&3) || (urd(nullptr,0x800)&0x0fffffffu)) {
+        // Abort both sequencers and reset DMA TX/RX FSMs before waiting for FIFO drain.
         uwr(nullptr,0x604,2);uwr(nullptr,0x634,2);
-        unsigned i=0;for(;i<1000 && (urd(nullptr,0x40)&0x1001);i++)IODelay(1);
-        if(i==1000)return -ETIMEDOUT;
         uwr(nullptr,0xc58,1);uwr(nullptr,0xd58,1);
-        for(i=0;i<1000 && (urd(nullptr,0xe40)&3);i++)IODelay(1);
-        if(i==1000)return -ETIMEDOUT;
+        unsigned i=0;
+        for(;i<5000 && ((urd(nullptr,0x40)&0x1001) || (urd(nullptr,0xe40)&3));i++)IODelay(1);
+        // M_CMD_ABORT clears G_M_ACTIVE while leaving orphaned words in SE_GENI_TX_FIFO.
+        // Both callers hold BT_EN low, so with CTS masked we can flush the FIFO out directly.
+        if((urd(nullptr,0x40)&0x1001)==0 && (urd(nullptr,0xe40)&3)==0 && (urd(nullptr,0x800)&0x0fffffffu)) {
+            const uint32_t fifo=urd(nullptr,0x800);
+            const uint32_t wc=fifo&0x0fffffffu;
+            const uint32_t last=(fifo>>28)&7u;
+            const uint32_t valid=wc?((wc-1u)*4u+(last?last:4u)):0u;
+            const uint32_t flushBytes=valid<=256u?valid:256u;
+            uwr(nullptr,0x618,UINT32_MAX);
+            uwr(nullptr,0x270,flushBytes);
+            uwr(nullptr,0x600,1u<<27);
+            for(unsigned j=0;j<5000 && ((urd(nullptr,0x40)&1u) || (urd(nullptr,0x800)&0x0fffffffu));j++)IODelay(1);
+            if(urd(nullptr,0x40)&1u) {
+                uwr(nullptr,0x604,2);
+                for(unsigned j=0;j<1000 && (urd(nullptr,0x40)&1u);j++)IODelay(1);
+            }
+            if(urd(nullptr,0x800)&0x0fffffffu) {
+                // Fallback: force default protocol state if FIFO words remain.
+                uwr(nullptr,0x20,1);
+                for(unsigned j=0;j<500 && (urd(nullptr,0x800)&0x0fffffffu);j++)IODelay(1);
+            }
+        }
+        if((urd(nullptr,0x40)&0x1001) || (urd(nullptr,0xe40)&3) || (urd(nullptr,0x800)&0x0fffffffu)) {
+            bt.lastFault[0]=urd(nullptr,0x40);
+            bt.lastFault[1]=urd(nullptr,0x800);
+            bt.lastFault[2]=urd(nullptr,0xe40);
+            bt.lastFault[3]=urd(nullptr,0x25c);
+            printf("[bluetooth uart] stop timeout status=%x tx_fifo=%x dma=%x txcfg=%x\n",
+                   bt.lastFault[0],bt.lastFault[1],bt.lastFault[2],bt.lastFault[3]);
+            return -ETIMEDOUT;
+        }
     }
+    memset(bt.lastFault,0,sizeof(bt.lastFault));
     uwr(nullptr,0x618,UINT32_MAX);uwr(nullptr,0x648,UINT32_MAX);
     uwr(nullptr,0xc44,UINT32_MAX);uwr(nullptr,0xd44,UINT32_MAX);
     bt.geni.state=QBT_GENI_OFF;bt.geni.rx_busy=bt.geni.tx_busy=false;
@@ -541,13 +628,24 @@ int powerOn() {
         native_bluetooth_boot_state[1]=__atomic_load_n(&native_bluetooth_boot_rx_length,__ATOMIC_ACQUIRE);
     }
     e=qbt_boot(bt.core,kOperatingBaud,bt.address);bt.initializing=false;
+    if(e && bt.clocked) {
+        bt.lastFault[0]=urd(nullptr,0x40);
+        bt.lastFault[1]=urd(nullptr,0x800);
+        bt.lastFault[2]=urd(nullptr,0xe40);
+        bt.lastFault[3]=urd(nullptr,0x25c);
+        printf("[bluetooth uart] boot err=%d st=%x fifo=%x dma=%x txcfg=%x rfr=%x m=%x s=%x tx=%x rx=%x\n",
+               e,bt.lastFault[0],bt.lastFault[1],bt.lastFault[2],bt.lastFault[3],
+               urd(nullptr,0x2ac),urd(nullptr,0x610),urd(nullptr,0x640),urd(nullptr,0xc40),urd(nullptr,0xd40));
+    }
+    {
+        struct qbt_stats stats;qbt_get_stats(bt.core,&stats);
+        native_bluetooth_boot_state[10]=(uint32_t)stats.tlv_acks|((uint32_t)stats.tlv_sent<<16);
+        native_bluetooth_boot_state[11]=(uint32_t)stats.hardware_errors|((uint32_t)stats.last_hardware_error<<8)|((uint32_t)stats.tlv_final_status<<16);
+    }
     if(bt.log>=2) {
         static const uint32_t regs[]={0x40,0x610,0x640,0xc40,0xd40,0x800,0xd54};
         native_bluetooth_boot_state[2]=linePins();
         for(unsigned i=0;i<7;i++)native_bluetooth_boot_state[3+i]=bt.clocked?urd(nullptr,regs[i]):0;
-        struct qbt_stats stats;qbt_get_stats(bt.core,&stats);
-        native_bluetooth_boot_state[10]=(uint32_t)stats.tlv_acks|((uint32_t)stats.tlv_sent<<16);
-        native_bluetooth_boot_state[11]=(uint32_t)stats.hardware_errors|((uint32_t)stats.last_hardware_error<<8)|((uint32_t)stats.tlv_final_status<<16);
     }
     return e;
 }
@@ -588,7 +686,9 @@ void powerResult(bool enabled,int error) {
     native_bluetooth_stats[21]=marble_wcn_power_owners();
     native_bluetooth_stats[0]=error?3:enabled?2:0;native_bluetooth_stats[1]=(uint64_t)(int64_t)error;
     printf("[bluetooth] power=%u result=%d baud=%u\n",enabled,error,info.baud);
-    if(error && bt.geni.error)printf("[bluetooth uart] error=%d irq=%x/%x/%x/%x\n",bt.geni.error,bt.geni.fault_irq[0],bt.geni.fault_irq[1],bt.geni.fault_irq[2],bt.geni.fault_irq[3]);
+    if(error && bt.geni.error) {
+        printf("[bluetooth uart] error=%d irq=%x/%x/%x/%x\n",bt.geni.error,bt.geni.fault_irq[0],bt.geni.fault_irq[1],bt.geni.fault_irq[2],bt.geni.fault_irq[3]);
+    }
 }
 void sampleController() {
     struct qbt_stats stats;
@@ -605,15 +705,67 @@ void sampleController() {
     native_bluetooth_stats[16] = bt.geni.stats.dma_errors;
     native_bluetooth_stats[20] = unsigned(bt.powered) | (unsigned(bt.gated) << 1) | (unsigned(bt.clocked) << 2);
     native_bluetooth_stats[21] = marble_wcn_power_owners();
-    for (unsigned i = 0; i < 4; i++) native_bluetooth_stats[22 + i] = bt.geni.fault_irq[i];
+    const bool hasGeniFault = bt.geni.fault_irq[0] || bt.geni.fault_irq[1] || bt.geni.fault_irq[2] || bt.geni.fault_irq[3];
+    for (unsigned i = 0; i < 4; i++) native_bluetooth_stats[22 + i] = hasGeniFault ? bt.geni.fault_irq[i] : bt.lastFault[i];
     native_bluetooth_stats[26] = stats.malformed;
     native_bluetooth_stats[27] = stats.unmatched_events;
     native_bluetooth_stats[28] = bt.geni.stats.rx_dma;
     native_bluetooth_stats[29] = bt.geni.stats.tx_dma;
+    native_bluetooth_ibs[0] = stats.wake_ind;
+    native_bluetooth_ibs[1] = stats.wake_ack;
+    native_bluetooth_ibs[2] = stats.sleep_ind;
+    native_bluetooth_ibs[3] = stats.clock_reverts;
+    native_bluetooth_ibs[4] = stats.tx_refused;
+    native_bluetooth_ibs[6] = bt.geni.stats.cancel_timeouts;
+    static_assert(QBT_DISCOVERY_COMMANDS == 5, "Update the discovery log ABI");
+    for (unsigned i = 0; i < QBT_DISCOVERY_COMMANDS; i++) {
+        native_bluetooth_discovery[i * 3] = stats.discovery.sent[i];
+        native_bluetooth_discovery[i * 3 + 1] = stats.discovery.replied[i];
+        native_bluetooth_discovery[i * 3 + 2] = stats.discovery.status[i];
+    }
+    native_bluetooth_discovery[15] = stats.discovery.inquiry_results;
+    native_bluetooth_discovery[16] = stats.discovery.le_reports;
+    native_bluetooth_discovery[17] = stats.discovery.le_extended_reports;
+}
+void sleepQuiesceOnWorker() {
+    if (!bt.sleep_quiesced) {
+        if (bt.powered) {
+            if (!bt.gated) {
+                int ce = clockVote(nullptr, false);
+                if (ce == 0) {
+                    bt.sleep_gated_by_us = true;
+                } else {
+                    if (bt.geni.state == QBT_GENI_RUN) (void)quiesce();
+                    irqMask(nullptr, true);
+                    uwr(nullptr, 0x2ac, 0x80000001u);
+                    if (bt.clocked && serialClock(false)) bt.gated = true;
+                    bt.sleep_gated_by_us = true;
+                }
+            } else {
+                bt.sleep_gated_by_us = false;
+            }
+        }
+        bt.sleep_quiesced = true;
+    }
+    __atomic_store_n(&bt.sleep_acked, __atomic_load_n(&bt.sleep_seq, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+}
+void sleepResumeOnWorker() {
+    if (!bt.sleep_quiesced) return;
+    bt.sleep_quiesced = false;
+    if (!bt.powered) { bt.sleep_gated_by_us = false; return; }
+    if (bt.sleep_gated_by_us) {
+        bt.sleep_gated_by_us = false;
+        if (bt.gated) (void)clockVote(nullptr, true);
+        else if (bt.geni.state == QBT_GENI_STOPPED) (void)qbt_geni_resume(&bt.geni);
+        irqMask(nullptr, false);
+    }
 }
 void worker(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "marble-bluetooth");
     native_bluetooth_stats[10] = 2;
+    /* Publish /chosen/mac-address-bluetooth0, /arm-io/bluetooth/local-mac-address,
+     * and IOService("bluetooth") before MobileGestalt caches capabilities. */
+    (void)address();
     const uint64_t addonDeadline = nowNs(nullptr) + 30000000000ULL;
     int addon;
     while ((addon = __atomic_load_n(&marble_addon_install_result, __ATOMIC_ACQUIRE)) == 0 &&
@@ -644,6 +796,12 @@ void worker(void *, wait_result_t) {
     uint64_t closeAt = 0;
     uint64_t lastSession = 0;
     for (;;) {
+        if (__atomic_load_n(&bt.sleep_requested, __ATOMIC_ACQUIRE)) {
+            sleepQuiesceOnWorker();
+            waitUntil(nullptr, UINT64_MAX);
+            continue;
+        }
+        if (bt.sleep_quiesced) sleepResumeOnWorker();
         const uint32_t command = __atomic_exchange_n(&bt.power_request, 0u, __ATOMIC_ACQ_REL);
         if (command) {
             const bool enabled = command == 1;
@@ -680,11 +838,47 @@ void worker(void *, wait_result_t) {
                 closeAt = nowNs(nullptr) + kDisconnectGraceNs;
             }
             pump(nullptr);
+            uint32_t wantCoex = __atomic_load_n(&bt.awdl_coex_want, __ATOMIC_ACQUIRE);
+            if (wantCoex != bt.awdl_coex_applied) {
+                bt.awdl_coex_applied = wantCoex;
+                qbt_set_wifi_coex(bt.core, wantCoex != 0);
+            }
             uint8_t tx[2048];
             const size_t room = qbt_transmit_capacity(bt.core);
             const uint32_t count = room ? qbt_transport_tx_take(tx, room < sizeof(tx) ? (uint32_t)room : sizeof(tx)) : 0;
             if (count && qbt_transmit(bt.core, tx, count)) qbt_fail(bt.core, -EIO);
             qbt_step(bt.core);
+            if (!bt.gated && bt.geni.state == QBT_GENI_RUN) {
+                const uint32_t st = urd(nullptr, 0x40);
+                const uint32_t fifo = urd(nullptr, 0x800);
+                const uint32_t wc = fifo & 0x0fffffffu;
+                const uint64_t nowT = nowNs(nullptr);
+                if (wc && (wc == bt.lastFifoWc)) {
+                    const uint64_t limit = (!bt.geni.tx_busy && !(st & 1u)) ? 200000000ULL : 1500000000ULL;
+                    if (!bt.txStallSinceNs) {
+                        bt.txStallSinceNs = nowT;
+                        bt.txStallDeadlineNs = nowT + limit;
+                    } else if (nowT - bt.txStallSinceNs >= limit) {
+                        bt.lastFault[0] = st;
+                        bt.lastFault[1] = fifo;
+                        bt.lastFault[2] = urd(nullptr, 0xe40);
+                        bt.lastFault[3] = urd(nullptr, 0x25c);
+                        bt.txStallSinceNs = 0;
+                        bt.txStallDeadlineNs = 0;
+                        qbt_fail(bt.core, -ETIMEDOUT);
+                    } else {
+                        bt.txStallDeadlineNs = bt.txStallSinceNs + limit;
+                    }
+                } else {
+                    bt.lastFifoWc = wc;
+                    bt.txStallSinceNs = 0;
+                    bt.txStallDeadlineNs = 0;
+                }
+            } else {
+                bt.lastFifoWc = 0;
+                bt.txStallSinceNs = 0;
+                bt.txStallDeadlineNs = 0;
+            }
             struct qbt_info info;
             qbt_get_info(bt.core, &info);
             const bool due = closeAt && nowNs(nullptr) >= closeAt && !qbt_transport_connected();
@@ -702,6 +896,8 @@ void worker(void *, wait_result_t) {
         if (serialDeadline < deadline) deadline = serialDeadline;
         if (bt.powered && bt.rxWakeUntil > nowNs(nullptr) && bt.rxWakeUntil < deadline)
             deadline = bt.rxWakeUntil;
+        if (bt.powered && bt.txStallDeadlineNs && bt.txStallDeadlineNs < deadline)
+            deadline = bt.txStallDeadlineNs;
         if (closeAt && closeAt < deadline) deadline = closeAt;
         if (!deadline) {
             thread_yield_to_preemption();
@@ -713,6 +909,85 @@ void worker(void *, wait_result_t) {
 }
 extern "C" void native_marble_bluetooth_addon_ready(void) {
     wake(nullptr);
+}
+static int qbt_diag_sysctl SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp,arg1,arg2)
+    constexpr size_t kBufSize = 8192;
+    char *buf = static_cast<char *>(IOMallocData(kBufSize));
+    if (!buf) return ENOMEM;
+    size_t pos = 0;
+    auto emit = [&](const char *fmt, ...) {
+        if (pos >= kBufSize) return;
+        va_list ap;
+        va_start(ap, fmt);
+        int n = vsnprintf(buf + pos, kBufSize - pos, fmt, ap);
+        va_end(ap);
+        if (n > 0) pos += (size_t)n < kBufSize - pos ? (size_t)n : kBufSize - 1 - pos;
+    };
+    emit("stats:");
+    for (unsigned i = 0; i < 32; ++i) emit(" [%u]=%llu", i, (unsigned long long)native_bluetooth_stats[i]);
+    emit("\nactivity: %u %u %u %u\n",
+         qbt_transport_activity[0], qbt_transport_activity[1],
+         qbt_transport_activity[2], qbt_transport_activity[3]);
+    emit("ibs:");
+    for (unsigned i = 0; i < 8; ++i) emit(" %llu", (unsigned long long)native_bluetooth_ibs[i]);
+    emit("\ndiscovery:");
+    for (unsigned i = 0; i < 18; ++i) emit(" %u", native_bluetooth_discovery[i]);
+    emit("\nboot_state:");
+    for (unsigned i = 0; i < 12; ++i) emit(" %#x", native_bluetooth_boot_state[i]);
+    emit("\nacl: rx=%llu/%llu tx=%llu/%llu\nopcodes:",
+         (unsigned long long)native_bluetooth_acl_stats[0], (unsigned long long)native_bluetooth_acl_stats[1],
+         (unsigned long long)native_bluetooth_acl_stats[2], (unsigned long long)native_bluetooth_acl_stats[3]);
+    for (unsigned i = 0; i < 16; ++i) {
+        if (native_bluetooth_opcode_stats[i][0] || native_bluetooth_opcode_stats[i][1])
+            emit(" %#x(tx=%u,rx=%u,st=%#x,last=%u)", kDiagOpcodes[i],
+                 native_bluetooth_opcode_stats[i][0], native_bluetooth_opcode_stats[i][1],
+                 native_bluetooth_opcode_stats[i][2], native_bluetooth_opcode_stats[i][3]);
+    }
+    emit("\n");
+    uint32_t total = __atomic_load_n(&native_bluetooth_link_event_count, __ATOMIC_ACQUIRE);
+    emit("events_total=%u\n", total);
+    uint32_t l2043 = __atomic_load_n(&native_bluetooth_last_2043_len, __ATOMIC_ACQUIRE);
+    if (l2043) {
+        emit("cmd_2043(%u):", l2043);
+        for (uint32_t i = 0; i < l2043; ++i)
+            emit(" %02x", native_bluetooth_last_2043[i]);
+        emit("\n");
+    }
+    uint32_t start = total > 64 ? total - 64 : 0;
+    for (uint32_t seq = start + 1; seq <= total; ++seq) {
+        volatile uint64_t *row = native_bluetooth_link_events[(seq - 1) % 128];
+        if (row[0] != seq) continue;
+        emit("ev %llu d=%llu op=%#llx h=%#llx st=%#llx fl=%#llx len=%llu\n",
+             (unsigned long long)row[0], (unsigned long long)row[2], (unsigned long long)row[3],
+             (unsigned long long)row[4], (unsigned long long)row[5], (unsigned long long)row[6],
+             (unsigned long long)row[7]);
+    }
+    int error = SYSCTL_OUT(req, buf, pos + 1);
+    IOFreeData(buf, kBufSize);
+    return error;
+}
+SYSCTL_PROC(_kern, OID_AUTO, qbt_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, qbt_diag_sysctl, "A", "QcaBluetooth diagnostics");
+extern "C" void marble_bt_set_awdl_coex(int active) {
+    __atomic_store_n(&bt.awdl_coex_want, active ? 1u : 0u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&bt.started, __ATOMIC_ACQUIRE)) wake(nullptr);
+}
+extern "C" void marble_bt_sleep_quiesce(void) {
+    if (!__atomic_load_n(&bt.started, __ATOMIC_ACQUIRE)) return;
+    const uint32_t already = __atomic_exchange_n(&bt.sleep_requested, 1u, __ATOMIC_ACQ_REL);
+    const uint32_t seq = already ? __atomic_load_n(&bt.sleep_seq, __ATOMIC_ACQUIRE)
+                                 : __atomic_add_fetch(&bt.sleep_seq, 1u, __ATOMIC_ACQ_REL);
+    wake(nullptr);
+    for (unsigned i = 0; i < 60u; ++i) {
+        if ((int32_t)(__atomic_load_n(&bt.sleep_acked, __ATOMIC_ACQUIRE) - seq) >= 0) break;
+        IOSleep(5);
+    }
+}
+extern "C" void marble_bt_sleep_resume(void) {
+    __atomic_store_n(&bt.sleep_requested, 0u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&bt.started, __ATOMIC_ACQUIRE)) wake(nullptr);
 }
 struct proc;
 extern "C" {

@@ -193,6 +193,7 @@ def main():
                              ('home-button-type', struct.pack('<I', 2))])] if identity else [] ),
         node('product', [('product-name', identity[2] if identity else b'Redmi Note 12 Turbo\0'),
                          ('model', b'xiaomi,marble\0'),
+                         ('bluetooth-le', struct.pack('<I', 1)),
                          *( [('product-description', identity[2]),
                              ('artwork-device-idiom', identity[3]),
                              ('artwork-device-subtype', struct.pack('<I', identity[4])),
@@ -212,6 +213,11 @@ def main():
               # UFS (0x1d84000) lies below the arm-io window, so a child reg offset would be
               # negative. The node exists only for class matching; NativeUfs takes its
               # physical windows from the board DT constants in GccUfs.h.
+              node('bluetooth', [('device_type', b'bluetooth\0'),
+                                 ('compatible', b'qcom,wcn6855-bt\0'),
+                                 ('transport-encoding', struct.pack('<I', 1)),
+                                 ('transport-speed', struct.pack('<I', 3000000)),
+                                 ('status', b'okay\0')]),
 ]),
     ])
     args.output.parent.mkdir(parents=True, exist_ok=True)
