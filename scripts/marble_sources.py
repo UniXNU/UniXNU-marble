@@ -63,12 +63,6 @@ def stage_shared_build(destination):
     return copy_sources(DEVICE / 'shared/source', destination, ('drivers', 'kits'))
 
 
-def build_source_revision():
-    origins = json.loads((DEVICE / 'source_origins.json').read_text())
-    return next(row['upstream_commit'] for row in origins['sources']
-                if row['name'] == 'shared-build')
-
-
 def stage_shared_stack(destination):
     destination = stage_shared_build(destination)
     drivers = {'ArmCpu': 'ArmCpu', 'ArmDTPlatform': 'ArmDTPlatform',
@@ -108,8 +102,3 @@ def stage_shared_stack(destination):
         if not target.exists():
             target.symlink_to(source.resolve(), target_is_directory=True)
     return destination
-
-
-def source_revision(name):
-    origins = json.loads((DEVICE / 'source_origins.json').read_text())
-    return next(row['upstream_commit'] for row in origins['sources'] if row['name'] == name)
