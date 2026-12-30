@@ -146,6 +146,10 @@ def link(families=('marble-gpu', 'marble-boot'), core=None):
     def saved(ext):
         return LINK/(NAME + '.' + ext)
     flags = shlex.split(relocate((BASE/'.LDFLAGS').read_text().strip('\0\n')))[1:]
+    # XNU also records a platform library directory that is optional on marble.
+    flags = [flag.replace('-Wl,-dead_strip,-no_dead_strip_inits_and_terms', '-Wl,-dead_strip')
+             for flag in flags if not (flag.startswith('-L') and flag.endswith('/lib/kernel/platform')
+                                       and not Path(flag[2:]).is_dir())]
     flags = ['-Wl,-object_path_lto,' + str(OUT/'lto.o') if 'object_path_lto' in s else s for s in flags]
     exports = str(ROOT / 'board-release.exports')
     flags = [f'-Wl,-exported_symbols_list,{exports}' if s.startswith('-Wl,-exported_symbols_list,') else s for s in flags]
