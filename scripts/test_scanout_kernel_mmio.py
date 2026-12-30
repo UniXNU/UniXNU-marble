@@ -8,7 +8,7 @@ import tempfile
 device = Path(__file__).resolve().parents[1]
 source = (device / 'package/MarbleScanout.cpp').read_text()
 flip_start = source.index('IOReturn scanoutFlip(')
-flip_end = source.index('// Called with scanoutLock held, after the DCS sleep-in completes.', flip_start)
+flip_end = source.index('\n}', flip_start) + 2
 flip = source[flip_start:flip_end]
 flip = re.sub(r'__asm__ volatile\(.*?\);', '(void)0;', flip, flags=re.S)
 program = r'''
