@@ -60,7 +60,7 @@
 "panic_screen" = true
 "kernel_args" = [
   "msgbuf=1048576",
-  "cpus=7",
+  "cpus=8",
   "memory-outside=1",
   "smp=1",
   "armcpu-self-ipi=1",
@@ -73,12 +73,12 @@
   "marble-display-mmio=1",
   "sheng-dpu-scanout=3",
   "sheng-vsync=120",
-  "sheng-vsync-fixed=1",
+  "sheng-vsync-fixed=0",
   "marble-wifi=4",
   "marble-wifi-service=1",
   "marble-audio=2",
   "marble-haptics=2",
-  "rootstage-runtime-usb=3",
+  "rootstage-runtime-usb=1",
   "appsync=1",
   "gpu-ttbr=2",
   "sheng-early-retire=0",
@@ -104,15 +104,16 @@
   "armcpu-edge=1",
   "sheng-gpu-preempt=2",
   "darkwake=0",
-  "bluetooth=0",
+  "bluetooth=1",
   "marble-modem=1",
   "marble-online=1",
   "marble-ipa-stage=98",
   "marble-dpu-ubwc=2",
   "marble-power=1",
+  "mi-pps=1",
   "marble-wlan-batch=1",
   "marble-sleep=1",
-  "marble-hud=1",
+  "marble-hud=0",
 ]
 
 ["payload"."adt"]
