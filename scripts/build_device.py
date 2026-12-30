@@ -212,7 +212,7 @@ def stock_launchd():
 def configure_jobs(data):
     cache = stock_launchd()
     source = plistlib.loads(data)['LaunchDaemons']
-    for label in ('marble.cellular', 'marble.register-webkit', 'marble.debug', 'wifi.supplicant'):
+    for label in ('marble.cellular', 'marble.register-webkit', 'wifi.supplicant'):
         name = 'org.unixnu.' + label
         key = '/System/Library/LaunchDaemons/' + name + '.plist'
         if key in cache['LaunchDaemons'] or source[key]['Label'] != name:
