@@ -4,8 +4,8 @@
     "base": "08a32b56e1b9e9d0e9d2ee0644d1c5825e8215fe",
     "source": "shared/sources/Adreno740",
     "files": 115,
-    "index_sha256": "eaec29006d0ca639494bd77825cf22cc04d85280b838fefea7084eeb24116998",
-    "sha256": "12a155e78401f43c75ad30f152f7a1c246871de76dc796cfe3c5aae65bdecfd5"
+    "index_sha256": "9410cda4721c4c1ca6d92fecb242dbae44617ddafb377681a173591b4e96ede2",
+    "sha256": "c7aed294f7074488b434a7b7afa8be279ea1546ba52ec7ec3097b50f1186c9d6"
   },
   "AdrenoFirmware": {
     "url": "https://github.com/UniXNU/AdrenoFirmware.git",
