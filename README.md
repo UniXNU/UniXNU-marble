@@ -140,7 +140,7 @@ A725 使用 2 MiB GMEM，分块按 64 × 32 对齐。渲染器根据 GPU 计时�
 
 系统升级时替换系统清单、对应磁盘与挂载卷、系统库索引、动态链接缓存数据和运行资源。内核 ABI 变化时同步设备 SDK、预链接符号、补丁与音频绑定。共享源码位于 `shared/source` 与 `shared/sources`。板级适配位于 `package`、`hal`、`dts` 和 `patches`。组件来源见 [source_origins.json](source_origins.json)，蜂窝代码来源见 [UPSTREAM.json](package/xigua/UPSTREAM.json)。
 
-开发记录采用 Git 主线。本版配套 NativeMetal `93085d4`，已合入 [上游 night/integration 18d42ca](https://github.com/UniXNU/NativeMetal/commit/18d42ca733702dc785fb3391c832ff939db182ce)，镜像中的 `gpu-build.json` 记录驱动版本。
+开发记录采用 Git 主线。本版配套 NativeMetal `e186787`，已合入 [上游 night/integration 18d42ca](https://github.com/UniXNU/NativeMetal/commit/18d42ca733702dc785fb3391c832ff939db182ce)，镜像中的 `gpu-build.json` 记录驱动版本。
 
 ```sh
 git -C work/UniXNU-marble log --first-parent --oneline
