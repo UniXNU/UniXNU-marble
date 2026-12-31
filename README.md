@@ -1,6 +1,6 @@
 # marble 开发指南
 
-设备为 Redmi Note 12 Turbo 或 POCO F5，平台 SM7475，GPU Adreno 725。设备仓与 [NativeMetal](https://github.com/FoXLinne/NativeMetal) 使用 `os27` 分支。当前开发版由 XNU 接管 Apple USB，使用八核。调试时也可使用 RootStage 常驻 USB，此时固件占用亲和编号 `0x100` 的核心，XNU 使用七核。
+设备为 Redmi Note 12 Turbo 或 POCO F5，平台 SM7475，GPU Adreno 725。设备仓与 [NativeMetal](https://github.com/FoXLinne/NativeMetal) 的稳定分支为 `os27`，本次移植在两仓的 `integration/marble-night-18d42ca` 分支上开发。当前开发版由 XNU 接管 Apple USB，使用八核。调试时也可使用 RootStage 常驻 USB，此时固件占用亲和编号 `0x100` 的核心，XNU 使用七核。
 
 设备上游为 [UniXNU-fuxi](https://github.com/UniXNU/UniXNU-fuxi)。对照 Xiaomi 13 的 iOS 驱动时使用 `upstream/main`，本地源码位于 `work/upstream/UniXNU-fuxi`。Adreno 740 的图形与显示实现可供对照，marble 使用 SM7475 的硬件配置。上游版本记录见 [upstream_revisions.json](upstream_revisions.json)。
 
@@ -132,13 +132,15 @@ fastboot -s "$serial" reboot
 
 显示合成采用 [GopFramebuffer 94af491](https://github.com/UniXNU/GopFramebuffer/commit/94af491) 的图层校验与帧同步逻辑。SM7475 使用 VIG0 至 VIG3、LM0、视频模式垂直同步中断和十二个 32 MiB 映射槽。四层合成支持 BGRA、UBWC4 BGRA、l10r 与 RGhA。视频 YUV 转换交给 Metal。
 
-图层提交时复用物理地址，读取压缩布局，检查行跨度和分配长度。画面切换由硬件中断计数和 CTL_FLUSH 确认。NativeMetal 旋转写入时通过 UBW0 清理旧配对，局部绘制继承原画面。着色器编译和渲染管线使用持久缓存。主机预编译器与设备驱动共享 AIR 源码和第 13 版缓存格式，系统着色器包随编译器版本重建。
+图层提交时复用物理地址，读取压缩布局，检查行跨度和分配长度。画面切换由硬件中断计数和 CTL_FLUSH 确认。NativeMetal 旋转写入时通过 UBW0 清理旧配对，局部绘制继承原画面。着色器编译和渲染管线使用持久缓存。主机预编译器与设备驱动使用同一份 AIR 源码、编译器标识和第 13 版缓存格式，系统着色器包随编译器版本重建。
+
+A725 使用 2 MiB GMEM，分块按 64 × 32 对齐。渲染器根据 GPU 计时选择系统内存或 GMEM 路径。显示驱动确认支持 UBWC 后，客户端可通过方法 22 和 23 只读映射和释放共享画面的压缩缓冲区。连接关闭时内核回收剩余映射。
 
 ## 维护
 
 系统升级时替换系统清单、对应磁盘与挂载卷、系统库索引、动态链接缓存数据和运行资源。内核 ABI 变化时同步设备 SDK、预链接符号、补丁与音频绑定。共享源码位于 `shared/source` 与 `shared/sources`。板级适配位于 `package`、`hal`、`dts` 和 `patches`。组件来源见 [source_origins.json](source_origins.json)，蜂窝代码来源见 [UPSTREAM.json](package/xigua/UPSTREAM.json)。
 
-开发记录采用 Git 主线。本版配套 [NativeMetal fdc726f](https://github.com/FoXLinne/NativeMetal/commit/fdc726f)，镜像中的 `gpu-build.json` 记录驱动版本。
+开发记录采用 Git 主线。本版配套 NativeMetal `1c8bd42`，已合入 [上游 night/integration 18d42ca](https://github.com/UniXNU/NativeMetal/commit/18d42ca733702dc785fb3391c832ff939db182ce)，镜像中的 `gpu-build.json` 记录驱动版本。
 
 ```sh
 git -C work/UniXNU-marble log --first-parent --oneline
