@@ -2,6 +2,7 @@
 """marble 开发版构建与 RootStage 启动工具。"""
 import argparse
 import fcntl
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -104,7 +105,11 @@ def main():
     with (BUILD / 'marble.lock').open('a') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
         if args.action == 'build':
-            from marble_release import doctor, record, verify
+            from marble_release import doctor, record, verify, git
+            from target import DEVICE
+            os.environ.setdefault('SOURCE_DATE_EPOCH', git(DEVICE, 'show', '-s', '--format=%ct', 'HEAD'))
+            os.environ['TZ'] = 'UTC'
+            os.environ['ZERO_AR_DATE'] = '1'
             doctor()
             from build_device import build
             build()

@@ -167,5 +167,10 @@ def record():
     save(OUTPUT / 'build.json', dict(device=git(DEVICE, 'rev-parse', 'HEAD'),
          modules=sources(), dirty=bool(git(DEVICE, 'status', '--porcelain')),
          system=SYSTEM['build'], kernel=KERNEL['ipsw']['build'],
+         source_date_epoch=int(os.environ['SOURCE_DATE_EPOCH']),
+         inputs={name: digest(INPUTS / name) for name in local_files()
+                 if name.startswith(('firmware/', 'kernel/', 'mesa-', 'voice/', 'runtime/'))
+                 and not name.endswith('/')},
+         shader_pack=digest(BUILD / 'runtime/air-cache-system.nmpack'),
          xcode=subprocess.check_output(['xcodebuild', '-version'], text=True).splitlines(),
          ssh=(INPUTS / 'ssh/id_ed25519.pub').is_file(), image_sha256=report['image_sha256']))
