@@ -108,6 +108,35 @@ class AppleAuthStoreTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Unexpected AppleAuthStore launchd job'):
                     self.run_install(stage, result)
 
+    def test_sapd_job_joins_jetsam_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / 'stage'
+            write(stage / 'compat/lib/libunixnu_apple_auth_store.dylib', b'dylib')
+            names = ('unixnu-anisetted', 'unixnu-nacd', 'unixnu-sapd')
+            for name in names:
+                write(stage / 'bin' / name, name.encode())
+            for name in names:
+                label = 'org.unixnu.' + name.split('-', 1)[1]
+                job = dict(Label=label,
+                           ProgramArguments=['/usr/libexec/' + name],
+                           JetsamProperties={'JetsamMemoryLimit': 192})
+                write(stage / f'daemons/{label}.plist', plistlib.dumps(job))
+            result = dict(commit='abc', binaries=list(names),
+                          cdhashes={'libunixnu_apple_auth_store.dylib': '1' * 40},
+                          sapd=True, nacd=True)
+            files, cache, hashes, info = self.run_install(stage, result)
+            self.assertTrue(info['sapd'])
+            self.assertIn('/System/Library/LaunchDaemons/org.unixnu.sapd.plist',
+                          cache['LaunchDaemons'])
+            labels = ['org.unixnu.anisetted', 'org.unixnu.nacd', 'org.unixnu.sapd']
+            self.assertEqual(info['jetsam_policy']['labels'], labels)
+            policy = plistlib.loads(
+                files['apple-auth/launchdaemons/com.apple.jetsamproperties.D83.plist'][1])
+            override = policy['Version4']['Daemon']['Override']
+            for label in labels:
+                self.assertEqual(override[label], {
+                    'ActiveSoftMemoryLimit': 1024, 'InactiveHardMemoryLimit': 1024})
+
 
 if __name__ == '__main__':
     unittest.main()

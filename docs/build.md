@@ -23,7 +23,7 @@ python -m pip install -r requirements-dev.txt
 python -m unittest discover -s scripts
 ```
 
-AppleAuthStore 的主机依赖由 `scripts/marble_apple_auth.py` 在构建运行资源时准备。首次构建会获取 AppleAuthStore 脚本固定的 apple-auth v0.1.6、MbedTLS 3.6.2、Unicorn 2.1.1 和 iOSStore，结果缓存到工作区 `.cache/apple-auth-deps`。默认构建包含 compat、anisetted 与 nacd；设置 `MARBLE_ENABLE_SAPD=1` 才构建可选 sapd，并从 Apple CDN 获取 FairPlay 引擎和 AOSKit。
+AppleAuthStore 的主机依赖由 `scripts/marble_apple_auth.py` 在构建运行资源时准备。首次构建会获取 AppleAuthStore 脚本固定的 apple-auth v0.1.6、MbedTLS 3.6.2、Unicorn 2.1.1 和 iOSStore，结果缓存到工作区 `.cache/apple-auth-deps`。默认构建包含 compat、anisetted、nacd 与 sapd；sapd 从 Apple CDN 获取 FairPlay 引擎和 AOSKit，是 AMS Mescal/SAP 签名所必需，设置 `MARBLE_ENABLE_SAPD=0` 可关闭。
 
 ## 资源目录
 

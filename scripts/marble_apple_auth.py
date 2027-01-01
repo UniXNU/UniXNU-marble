@@ -56,7 +56,7 @@ def build():
 
     binaries = [bin_dir / 'unixnu-anisetted']
 
-    enable_sapd = os.environ.get('MARBLE_ENABLE_SAPD', '0') == '1'
+    enable_sapd = os.environ.get('MARBLE_ENABLE_SAPD', '1') == '1'
     if enable_sapd:
         _run(sys.executable, AUTH / 'sapd/scripts/build-sapd.py',
              '--cache-dir', DEPS / 'unicorn-ios',
