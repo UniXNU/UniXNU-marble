@@ -7,7 +7,7 @@ import tomllib
 repo = Path(__file__).resolve().parents[2]
 out = repo.parents[1] / 'outputs/UniXNU_marble/build/host-tests/marble-ufs'
 out.mkdir(parents=True, exist_ok=True)
-ufs_tests = repo / 'shared/sources/ShengUfs/tests'
+ufs_tests = repo / 'drivers/ShengUfs/tests'
 
 for name in ('CompletionWait.cpp', 'RootCommands.cpp', 'SmmuTakeover.cpp', 'TransferPoll.cpp', 'RootWindowRead.cpp'):
     exe = out / name.replace('.cpp', '')

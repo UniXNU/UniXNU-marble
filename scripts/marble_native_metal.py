@@ -17,7 +17,7 @@ DEVICE = Path(__file__).resolve().parents[1]
 WORK = DEVICE.parent
 ROOT_WS = WORK.parent
 NM_REPO = WORK / 'upstream/NativeMetal'
-UNIXNU_SOURCE = DEVICE / 'shared/source'
+UNIXNU_SOURCE = DEVICE / 'kits/UniXNU'
 from target import INPUTS, IOS_TARGET, DEPLOYMENT_TARGET, PAGE_SIZE
 MESA_SRC = INPUTS / 'mesa-source'
 MESA_BLD = INPUTS / 'mesa-build'

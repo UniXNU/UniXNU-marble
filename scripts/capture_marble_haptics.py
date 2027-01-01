@@ -152,7 +152,7 @@ def decode_audio_probe(p):
 
 def capture(kernel, output, plugin=None, probe=None):
     output.mkdir(parents=True, exist_ok=True)
-    symbols = kernel_symbols(kernel, DEVICE / 'shared/sources/XnuPrelink')
+    symbols = kernel_symbols(kernel, DEVICE / 'drivers/XnuPrelink')
     report = {'captured_at': datetime.now().astimezone().isoformat(), 'kernel': str(kernel),
         'kernel_sha256': hashlib.sha256(kernel.read_bytes()).hexdigest()}
     with (Path(tempfile.gettempdir()) / 'marble-rootstage-observer.lock').open('w') as lock:

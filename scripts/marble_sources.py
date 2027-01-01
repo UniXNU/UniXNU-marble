@@ -43,7 +43,7 @@ def copy_sources(source, destination, excluded=()):
 
 
 def stage_shared(name, destination):
-    source = DEVICE / 'shared/sources' / name
+    source = DEVICE / 'drivers' / name
     destination = Path(destination)
     inventory = destination.parent / ('.' + destination.name + '.source-files.json')
     current = {str(path.relative_to(source)) for path in source.rglob('*')
@@ -60,7 +60,7 @@ def stage_shared(name, destination):
 
 
 def stage_shared_build(destination):
-    return copy_sources(DEVICE / 'shared/source', destination, ('drivers', 'kits'))
+    return copy_sources(DEVICE / 'kits/UniXNU', destination, ('drivers', 'kits'))
 
 
 def stage_shared_stack(destination):

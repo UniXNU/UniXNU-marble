@@ -20,7 +20,7 @@ CASES = {
 
 
 CASES['obs3_manifest'] = CASES['userclient']
-SOURCES = Path(__file__).resolve().parents[1] / 'shared/sources'
+SOURCES = Path(__file__).resolve().parents[1] / 'drivers'
 
 
 def main():

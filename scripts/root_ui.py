@@ -160,7 +160,7 @@ def main():
                 parser.error('screen requires --kernel and --output')
             prelink_tools = args.prelink_tools
             if prelink_tools is None:
-                bundled = Path(__file__).resolve().parents[1] / 'shared/sources/XnuPrelink'
+                bundled = Path(__file__).resolve().parents[1] / 'drivers/XnuPrelink'
                 if bundled.is_dir():
                     prelink_tools = bundled
             print(json.dumps(ui.screenshot(args.kernel.resolve(), args.output.resolve(), prelink_tools)))

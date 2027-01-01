@@ -146,7 +146,7 @@ def kernel_build():
 
 def finish_kernel(fileset):
     import patch_swap_end as swap
-    sys.path.insert(0, str(DEVICE / 'shared/sources/XnuPrelink'))
+    sys.path.insert(0, str(DEVICE / 'drivers/XnuPrelink'))
     from kc_image import Image
     collection = Image(fileset.read_bytes())
     kernel = Image(collection.data, collection.entries['com.apple.kernel'][1])
@@ -228,7 +228,7 @@ def stock_launchd():
 
 def stage_bluetooth(files, cache):
     """Build and stage QcaBluetooth userland (BlueTool, QcaBTType0.dylib, 24C101 bluetoothd) and WCN6855 firmware."""
-    qca_dir = DEVICE / 'shared/sources/QcaBluetooth'
+    qca_dir = DEVICE / 'drivers/QcaBluetooth'
     bt_out = runtime / 'bluetooth-userland'
     py = WORKSPACE / 'tools/marble-build/venv/bin/python'
     if not py.is_file():

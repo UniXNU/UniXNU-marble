@@ -39,7 +39,7 @@ def import_xnuprelink(tree=None):
     bases = []
     if tree:
         bases += [Path(tree) / 'kits/XnuPrelink', Path(tree) / 'drivers/XnuPrelink']
-    bases += [ROOT / 'shared/sources/XnuPrelink']
+    bases += [ROOT / 'drivers/XnuPrelink']
     for base in bases:
         if (base / 'kc_image.py').exists():
             sys.path.insert(0, str(base))

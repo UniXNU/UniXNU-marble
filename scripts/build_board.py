@@ -13,7 +13,7 @@ from marble_panel_commands import generate
 
 OUT = BUILD/'kernel'
 PKG = DEVICE/'package'
-SRC = DEVICE/'shared/sources'
+SRC = DEVICE/'drivers'
 IRIS = SRC/'QcomIris'
 LINUX = IRIS/'deps/linux/drivers/media/platform/qcom/iris'
 BOOT = ROOT/'marble-boot/obj'

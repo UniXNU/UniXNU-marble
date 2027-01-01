@@ -20,7 +20,7 @@ from marble_display_geometry import display_geometry, display_layout
 
 
 def original_apple_adt(root, profile):
-    sys.path.insert(0, str(DEVICE / 'shared/source/scripts'))
+    sys.path.insert(0, str(DEVICE / 'kits/UniXNU/scripts'))
     from unixnu.ipsw import im4p_payload
     name = next(name for name in profile['ipsw']['sha256'] if name.startswith('DeviceTree.'))
     path = root / 'ipsw' / name
@@ -102,7 +102,7 @@ def pack(kernel, runtime_dir, destination):
     slpi = INPUTS / 'firmware/slpi2.mbn'
     binaries = INPUTS / 'firmware/uefi'
     out.mkdir(parents=True, exist_ok=True)
-    sys.path.insert(0, str(DEVICE / 'shared/source/scripts'))
+    sys.path.insert(0, str(DEVICE / 'kits/UniXNU/scripts'))
     from unixnu.profiles import merge
     board = tomllib.loads((DEVICE / 'board.toml').read_text())
     profile = deepcopy(KERNEL)
@@ -133,7 +133,7 @@ def pack(kernel, runtime_dir, destination):
         raise ValueError('Runtime addon exceeds the selected loader capacity')
     data_profile = storage()
     metadata = dict(logical_bytes=data_profile['data_logical_bytes'], volume_uuid=data_profile['data_volume_uuid'])
-    sys.path.insert(0, str(DEVICE / 'shared/sources/XnuPrelink'))
+    sys.path.insert(0, str(DEVICE / 'drivers/XnuPrelink'))
     from kc_image import Image
     collection = Image(kernel.read_bytes())
     member = Image(collection.data, collection.entries['com.apple.kernel'][1])
@@ -181,14 +181,14 @@ def pack(kernel, runtime_dir, destination):
     for cache in caches:
         if digest(cache) != profile['ipsw']['sha256'][cache.name]:
             raise ValueError('Original target trust cache differs: ' + cache.name)
-    subprocess.run([sys.executable, str(DEVICE / 'shared/source/scripts/bundle-ipsw-trust.py'),
+    subprocess.run([sys.executable, str(DEVICE / 'kits/UniXNU/scripts/bundle-ipsw-trust.py'),
                     str(payloads / 'kernel.macho.trustcache'), *map(str, caches), str(owner)], check=True)
     tree, _ = read_adt((INPUTS / 'identity.adt').read_bytes())
     chosen = next(node[0] for node in tree[1] if node[0]['name'] == b'chosen\0')
     identity = f'{int.from_bytes(chosen["unique-chip-id"], "little"):x}'
     if not identity:
         raise ValueError('Missing device identity')
-    sys.path.insert(0, str(DEVICE / 'shared/source/scripts'))
+    sys.path.insert(0, str(DEVICE / 'kits/UniXNU/scripts'))
     from unixnu.devicetree import generate
     hardware = out / 'marble-hardware.dtb'
     spec = board['device_tree']

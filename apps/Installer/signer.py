@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from target import DEPLOYMENT_TARGET
 
 def build(out, host=False):
-    src = Path(__file__).resolve().parents[2]/'shared/source/scripts/appsync'
+    src = Path(__file__).resolve().parents[2]/'kits/UniXNU/scripts/appsync'
     work = out/'signer'
     wrapper = work/'scripts/appsync'
     wrapper.mkdir(parents=True,exist_ok=True)

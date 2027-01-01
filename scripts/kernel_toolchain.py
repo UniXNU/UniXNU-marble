@@ -12,7 +12,7 @@ from target import BUILD as WORK, SDK as ROOT, DEVICE, WORKSPACE, KERNEL, PAGE_S
 TREE = ROOT / 'tree'
 BUILD = TREE / 'build'
 OUT = WORK / 'kernel'
-SHARED = DEVICE / 'shared/sources'
+SHARED = DEVICE / 'drivers'
 NAME = 'mach.release.bcm2837'
 BASE = XNU_16K_DIR / 'obj/RELEASE_ARM64_BCM2837'
 LINK = BASE / (NAME + '.link')
