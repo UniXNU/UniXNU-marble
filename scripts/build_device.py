@@ -93,6 +93,7 @@ def kernel_build():
     units = list(board.board_sources())
     units.append((board.BOOT / 'MarbleExecutableDirectory27.command.json',
                   board.PKG / 'runtime/MarbleExecutableDirectory27.c'))
+    units.append((None, DEVICE / 'drivers/AppleAuthStore/kernel-pager/FairPlayPager.c'))
     voice_dir = os.environ.get('MARBLE_VOICE_DIR', INPUTS / 'voice/packs')
     extra_units, cellular, audio_mod, abi_mod = board.prepare_cellular(work, voice_dir)
     units.extend(extra_units)
