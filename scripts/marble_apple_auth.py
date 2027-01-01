@@ -7,13 +7,14 @@ import shutil
 import subprocess
 import sys
 
-from target import BUILD, DEVICE, PAGE_SIZE, WORKSPACE, save
+from target import BUILD, DEVICE, INPUTS, KERNEL, PAGE_SIZE, WORKSPACE, save
 
 
 AUTH = DEVICE / 'drivers/AppleAuthStore'
 STAGE = BUILD / 'apple-auth-store'
 DEPS = WORKSPACE / '.cache/apple-auth-deps'
 TARGET = 'arm64e-apple-ios27.0'
+AUTH_JETSAM_LIMIT = 1024
 
 
 def _run(*args):
@@ -114,6 +115,10 @@ def install_apple_auth_store(files, cache):
     jobs = []
     for path in sorted((STAGE / 'daemons').glob('*.plist')):
         job = plistlib.loads(path.read_bytes())
+        # Current launchd ignores JetsamMemoryLimit. The device policy below
+        # supplies the effective limits for these labels.
+        job.pop('JetsamProperties', None)
+        path.write_bytes(plistlib.dumps(job))
         label = job['Label']
         executable = Path(job['ProgramArguments'][0])
         if not label.startswith('org.unixnu.') or executable.parent != Path('/usr/libexec'):
@@ -124,6 +129,31 @@ def install_apple_auth_store(files, cache):
         cache['LaunchDaemons'][key] = job
         jobs.append(key)
         add(path, 'daemons/' + path.name, 0o644)
+
+    policy_name = ('com.apple.jetsamproperties.'
+                   f"{KERNEL['ui_identity']['target_type']}.plist")
+    system_daemons = INPUTS / 'system/os/System/Library/LaunchDaemons'
+    if not (system_daemons / policy_name).is_file():
+        raise FileNotFoundError(f'Missing device jetsam policy: {system_daemons / policy_name}')
+    overlay = STAGE / 'launchdaemons'
+    overlay.mkdir()
+    for path in sorted(system_daemons.iterdir()):
+        if path.is_file():
+            shutil.copy2(path, overlay / path.name)
+    policy = plistlib.loads((overlay / policy_name).read_bytes())
+    override = policy['Version4']['Daemon']['Override']
+    labels = [plistlib.loads((STAGE / 'daemons' / Path(key).name).read_bytes())['Label']
+              for key in jobs]
+    for label in labels:
+        override.setdefault(label, {}).update(
+            ActiveSoftMemoryLimit=AUTH_JETSAM_LIMIT,
+            InactiveHardMemoryLimit=AUTH_JETSAM_LIMIT)
+    (overlay / policy_name).write_bytes(plistlib.dumps(policy, fmt=plistlib.FMT_BINARY))
+    for path in sorted(overlay.iterdir()):
+        add(path, 'apple-auth/launchdaemons/' + path.name, 0o644)
+
     result['jobs'] = jobs
+    result['jetsam_policy'] = dict(file=policy_name, labels=labels,
+                                   limit_mb=AUTH_JETSAM_LIMIT)
     save(BUILD / 'apple-auth-store.json', result)
     return list(result['cdhashes'].values()), result

@@ -161,7 +161,8 @@ def apple_auth_configuration(report):
         return None
     if not isinstance(report, dict):
         return report
-    return {key: report.get(key) for key in ('commit', 'binaries', 'sapd', 'nacd')}
+    return {key: report.get(key) for key in
+            ('commit', 'binaries', 'sapd', 'nacd', 'jetsam_policy')}
 
 
 def compare_reference(current, reference):

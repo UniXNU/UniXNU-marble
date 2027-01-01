@@ -14,11 +14,24 @@ def write(path, data):
 
 
 class AppleAuthStoreTests(unittest.TestCase):
+    def make_inputs(self, root):
+        inputs = root / 'inputs'
+        daemons = inputs / 'system/os/System/Library/LaunchDaemons'
+        policy = {'Version4': {'Daemon': {'Override': {
+            'Global': {'ActiveSoftMemoryLimit': 6, 'InactiveHardMemoryLimit': 6},
+            'com.apple.akd': {'ActiveSoftMemoryLimit': 20},
+        }}}}
+        write(daemons / 'com.apple.jetsamproperties.D83.plist', plistlib.dumps(policy))
+        write(daemons / 'com.apple.akd.plist', plistlib.dumps({'Label': 'com.apple.akd'}))
+        return inputs
+
     def run_install(self, stage, result):
         files = {}
         cache = {'LaunchDaemons': {}}
+        inputs = self.make_inputs(stage.parent)
         with patch.object(auth, 'STAGE', stage), \
                 patch.object(auth, 'BUILD', stage.parent / 'build'), \
+                patch.object(auth, 'INPUTS', inputs), \
                 patch.object(auth, 'build', return_value=result):
             hashes, info = auth.install_apple_auth_store(files, cache)
         return files, cache, hashes, info
@@ -31,7 +44,10 @@ class AppleAuthStoreTests(unittest.TestCase):
             write(stage / 'bin/unixnu-nacd', b'nacd')
             write(stage / 'bin/unixnu-fp-engines/libCoreFP.so', b'engine')
             for name in ('org.unixnu.anisetted', 'org.unixnu.nacd'):
-                job = dict(Label=name, ProgramArguments=['/usr/libexec/' + name.split('.')[-1]])
+                job = dict(Label=name, ProgramArguments=['/usr/libexec/' + name.split('.')[-1]],
+                           JetsamProperties={'ActiveSoftMemoryLimit': 192,
+                                             'InactiveHardMemoryLimit': 128,
+                                             'JetsamMemoryLimit': 192})
                 write(stage / f'daemons/{name}.plist', plistlib.dumps(job))
             result = dict(
                 commit='abc', binaries=['unixnu-anisetted', 'unixnu-nacd'],
@@ -55,6 +71,27 @@ class AppleAuthStoreTests(unittest.TestCase):
                 info['jobs'],
                 ['/System/Library/LaunchDaemons/org.unixnu.anisetted.plist',
                  '/System/Library/LaunchDaemons/org.unixnu.nacd.plist'])
+            for label in ('org.unixnu.anisetted', 'org.unixnu.nacd'):
+                key = '/System/Library/LaunchDaemons/' + label + '.plist'
+                self.assertNotIn('JetsamProperties', cache['LaunchDaemons'][key])
+                packaged = plistlib.loads(files['daemons/' + label + '.plist'][1])
+                self.assertNotIn('JetsamProperties', packaged)
+            policy_file = 'com.apple.jetsamproperties.D83.plist'
+            self.assertIn('apple-auth/launchdaemons/com.apple.akd.plist', files)
+            policy = plistlib.loads(
+                files['apple-auth/launchdaemons/' + policy_file][1])
+            override = policy['Version4']['Daemon']['Override']
+            self.assertEqual(override['Global'],
+                             {'ActiveSoftMemoryLimit': 6, 'InactiveHardMemoryLimit': 6})
+            self.assertEqual(override['com.apple.akd'], {'ActiveSoftMemoryLimit': 20})
+            for label in ('org.unixnu.anisetted', 'org.unixnu.nacd'):
+                self.assertEqual(override[label], {
+                    'ActiveSoftMemoryLimit': 1024, 'InactiveHardMemoryLimit': 1024})
+            self.assertEqual(info['jetsam_policy'], {
+                'file': policy_file,
+                'labels': ['org.unixnu.anisetted', 'org.unixnu.nacd'],
+                'limit_mb': 1024,
+            })
             self.assertTrue((stage.parent / 'build/apple-auth-store.json').is_file())
 
     def test_rejects_job_outside_owner_prefix_or_libexec(self):

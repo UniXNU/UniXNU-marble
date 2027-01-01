@@ -45,6 +45,8 @@ SM7475 使用 IPA 5.1。原厂设备树的 GSI 中断为 SPI 432，GIC ID 为 46
 
 接入后的 `MarbleUiPolicy27.c` 通过现有 exec/AMFI 钩子把兼容 dylib 注入认证、iCloud 与商店进程，并把对应 dyld 策略扩展到 `0xbf`；`MarbleMetal.c` 把 addon 的 `apple-auth/lib` 和 `apple-auth/bin` 分别并入 `/usr/lib` 与 `/usr/libexec`。不需要新增或重编 XNU 补丁。`ios-auth-compat` 和 `ios-store-compat` 默认开启，可在内核启动参数中置 0 关闭。现有 RootWatchdog 策略仍默认停用 `com.apple.gamed` 与 `com.apple.icloud.findmydeviced`；kernel FairPlay pager 尚未接入，当前使用用户态 FairPlay 路径。
 
+24C101 的 launchd 会忽略任务内旧式 `JetsamMemoryLimit`，而设备级 `com.apple.jetsamproperties.D83.plist` 的 `Version4 → Daemon → Override → Global` 把普通守护进程压到 6 MiB；因此任务自身的 `JetsamProperties` 不会生效。打包时会把这套 `LaunchDaemons` 目录（含修改后的策略）放进 addon，在 launchd 启动前以 union 挂载覆盖，并仅为 `org.unixnu.anisetted` 与 `org.unixnu.nacd` 两个 Label 增加 `ActiveSoftMemoryLimit = InactiveHardMemoryLimit = 1024`。未覆盖该全局值，不影响其他服务。
+
 在设备上通过「设置」登录专用测试 Apple ID，并自行完成 Apple 的二次验证；不要把密码或验证码交给构建工具。查看服务状态可在设备上运行 `launchctl print system/org.unixnu.anisetted`、`launchctl print system/org.unixnu.nacd`，以及 `log show --last 5m --predicate 'process IN {"unixnu-anisetted","unixnu-nacd"}'`。这些兼容守护进程以 root 运行且不使用沙箱，Keychain 保护类会降级到软件 AKS 可用的级别，不提供硬件数据保护。
 
 ## 通过局域网连接 SSH

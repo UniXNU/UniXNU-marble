@@ -586,11 +586,16 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
     {
         static const char auth_lib_source[] = "/private/var/ngpu/apple-auth/lib";
         static const char auth_bin_source[] = "/private/var/ngpu/apple-auth/bin";
+        static const char auth_daemons_source[] = "/private/var/ngpu/apple-auth/launchdaemons";
         static const char auth_lib_point[] = "/usr/lib";
         static const char auth_bin_point[] = "/usr/libexec";
+        static const char auth_daemons_point[] = "/System/Library/LaunchDaemons";
         static const char auth_lib_own[] = "/usr/lib/libunixnu_apple_auth_store.dylib";
         static const char auth_bin_own[] = "/usr/libexec/unixnu-anisetted";
+        static const char auth_policy_own[] =
+            "/System/Library/LaunchDaemons/com.apple.jetsamproperties.D83.plist";
         volatile int lib_stage = 0, lib_status = -1, bin_stage = 0, bin_status = -1;
+        volatile int daemons_stage = 0, daemons_status = -1;
         vnode_t auth_root = NULLVP;
         if (vnode_lookup(auth_lib_source, 0, &auth_root, vfs_context_current()) == 0) {
             bool is_dir = vnode_vtype(auth_root) == VDIR;
@@ -613,9 +618,21 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
                     "/usr/libexec/launchd_cache_loader", auth_bin_own, &bin_stage, &bin_status);
             }
         }
-        printf("MarbleAuthStore: library=%d/%d services=%d/%d\n",
-            lib_stage, lib_status, bin_stage, bin_status);
-        if (!lib_status && !bin_status) marble_apple_auth_stage = 5;
+        auth_root = NULLVP;
+        if (vnode_lookup(auth_daemons_source, 0, &auth_root, vfs_context_current()) == 0) {
+            bool is_dir = vnode_vtype(auth_root) == VDIR;
+            vnode_put(auth_root);
+            if (is_dir) {
+                native_gpu_addon_mount(process, scratch, 0x400,
+                    auth_daemons_source, sizeof(auth_daemons_source),
+                    auth_daemons_point, sizeof(auth_daemons_point),
+                    "/System/Library/LaunchDaemons/com.apple.akd.plist", auth_policy_own,
+                    &daemons_stage, &daemons_status);
+            }
+        }
+        printf("MarbleAuthStore: library=%d/%d services=%d/%d launchd-policy=%d/%d\n",
+            lib_stage, lib_status, bin_stage, bin_status, daemons_stage, daemons_status);
+        if (!lib_status && !bin_status && !daemons_status) marble_apple_auth_stage = 5;
     }
     uint32_t wifi_service = 0;
     PE_parse_boot_argn("marble-wifi-service", &wifi_service, sizeof(wifi_service));
