@@ -23,6 +23,8 @@ python -m pip install -r requirements-dev.txt
 python -m unittest discover -s scripts
 ```
 
+AppleAuthStore 的主机依赖由 `scripts/marble_apple_auth.py` 在构建运行资源时准备。首次构建会获取 AppleAuthStore 脚本固定的 apple-auth v0.1.6、MbedTLS 3.6.2、Unicorn 2.1.1 和 iOSStore，结果缓存到工作区 `.cache/apple-auth-deps`。默认构建包含 compat、anisetted 与 nacd；设置 `MARBLE_ENABLE_SAPD=1` 才构建可选 sapd，并从 Apple CDN 获取 FairPlay 引擎和 AOSKit。
+
 ## 资源目录
 
 `MARBLE_INPUTS` 是资源根目录，支持挂载卷和目录链接。打包需要配套的 SDK、XNU 构建树、运行资源和设备安装信息。单个 IPSW 包含其中的系统资源。完整路径见 [proprietary-files.txt](../proprietary-files.txt)。清单中的目录需保留内部结构、隐藏文件和有效链接。跨机器复制时一并迁移链接目标。

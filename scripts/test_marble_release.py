@@ -72,10 +72,15 @@ class ReleaseTests(unittest.TestCase):
     def test_reference_compares_recipe_and_shader_coverage(self):
         data = dict(dirty=False, device='a', modules={}, system='b', kernel='c',
                     source_date_epoch=1, inputs={}, xcode=['Xcode'], ssh=False,
-                    configuration={'panel_hz': 120}, shader_index={'count': 2},
+                    configuration={'panel_hz': 120},
+                    apple_auth_store={'commit': 'a', 'binaries': ['x'], 'sapd': False, 'nacd': True,
+                                      'cdhashes': {'x': '1'}},
+                    shader_index={'count': 2},
                     shader_pack='cache', image_sha256='image1')
         release.compare_reference(data, dict(data, image_sha256='image2'))
-        for key in ('configuration', 'modules', 'inputs', 'shader_index'):
+        release.compare_reference(data, dict(data, apple_auth_store=dict(
+            data['apple_auth_store'], cdhashes={'x': 'different'})))
+        for key in ('configuration', 'apple_auth_store', 'modules', 'inputs', 'shader_index'):
             with self.subTest(key=key), self.assertRaisesRegex(SystemExit, key):
                 release.compare_reference(data, dict(data, **{key: 'different'}))
         with self.assertRaisesRegex(SystemExit, 'clean'):

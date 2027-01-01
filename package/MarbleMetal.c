@@ -51,6 +51,7 @@ volatile int native_gpu_addon_stage = 0;
 volatile int native_gpu_addon_status = -1;
 volatile int native_gpu_addon2_stage = 0;
 volatile int native_gpu_addon2_status = -1;
+volatile int marble_apple_auth_stage = 0;
 volatile int marble_haptics_overlay_stage[2];
 volatile int marble_haptics_overlay_status[2];
 static void
@@ -581,6 +582,40 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
         printf("MarbleAppSync: library=%d/%d installd=%d/%d helper=%d/%d SpringBoard=%d/%d\n",
             stages[0], status[0], stages[1], status[1], stages[2], status[2], stages[3], status[3]);
         for (unsigned i = 1; i < 4; ++i) if (status[i]) return status[i];
+    }
+    {
+        static const char auth_lib_source[] = "/private/var/ngpu/apple-auth/lib";
+        static const char auth_bin_source[] = "/private/var/ngpu/apple-auth/bin";
+        static const char auth_lib_point[] = "/usr/lib";
+        static const char auth_bin_point[] = "/usr/libexec";
+        static const char auth_lib_own[] = "/usr/lib/libunixnu_apple_auth_store.dylib";
+        static const char auth_bin_own[] = "/usr/libexec/unixnu-anisetted";
+        volatile int lib_stage = 0, lib_status = -1, bin_stage = 0, bin_status = -1;
+        vnode_t auth_root = NULLVP;
+        if (vnode_lookup(auth_lib_source, 0, &auth_root, vfs_context_current()) == 0) {
+            bool is_dir = vnode_vtype(auth_root) == VDIR;
+            vnode_put(auth_root);
+            if (is_dir) {
+                native_gpu_addon_mount(process, scratch, 0x400,
+                    auth_lib_source, sizeof(auth_lib_source),
+                    auth_lib_point, sizeof(auth_lib_point),
+                    "/usr/lib/dyld", auth_lib_own, &lib_stage, &lib_status);
+            }
+        }
+        auth_root = NULLVP;
+        if (vnode_lookup(auth_bin_source, 0, &auth_root, vfs_context_current()) == 0) {
+            bool is_dir = vnode_vtype(auth_root) == VDIR;
+            vnode_put(auth_root);
+            if (is_dir) {
+                native_gpu_addon_mount(process, scratch, 0x400,
+                    auth_bin_source, sizeof(auth_bin_source),
+                    auth_bin_point, sizeof(auth_bin_point),
+                    "/usr/libexec/launchd_cache_loader", auth_bin_own, &bin_stage, &bin_status);
+            }
+        }
+        printf("MarbleAuthStore: library=%d/%d services=%d/%d\n",
+            lib_stage, lib_status, bin_stage, bin_status);
+        if (!lib_status && !bin_status) marble_apple_auth_stage = 5;
     }
     uint32_t wifi_service = 0;
     PE_parse_boot_argn("marble-wifi-service", &wifi_service, sizeof(wifi_service));

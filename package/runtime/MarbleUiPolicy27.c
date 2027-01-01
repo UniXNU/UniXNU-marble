@@ -7,6 +7,7 @@
 #include <pexpert/pexpert.h>
 
 extern void IOLog(const char *, ...);
+extern volatile int marble_apple_auth_stage;
 
 /* 24B119 (iOS 27.2) UI failure paths and cellular idle state. Every offset and
  * byte string below was re-derived from the 24B119 SystemOS cryptex
@@ -209,6 +210,47 @@ static bool launch_services_executable(const char *path)
     return !strcmp(path, "/usr/libexec/lsd");
 }
 
+static bool apple_auth_boot_arg(const char *name)
+{
+    unsigned enabled = 1;
+    PE_parse_boot_argn(name, &enabled, sizeof(enabled));
+    return enabled != 0;
+}
+
+static bool apple_auth_compat_path(const char *path)
+{
+    if (__atomic_load_n(&marble_apple_auth_stage, __ATOMIC_ACQUIRE) != 5) return false;
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    static const char *const auth_names[] = {
+        "mobileactivationd", "akd", "accountsd", "appleaccountd", "Preferences",
+        "Family", "Setup", "PurpleBuddy", "ind", "familycircled", "cdpd", "cloudd",
+        "bird", "cloudphotod", "photolibraryd", "dataaccessd", "calaccessd",
+        "com.apple.sbd", "ProtectedCloudKeySyncing", "ckdiscretionaryd",
+        "fileproviderd", "identityservicesd", "syncdefaultsd", "gamed",
+        "icloudmailagent", "mstreamd", "fmflocatord", "findmydeviced",
+        "findmylocated", "maild", "apsd",
+    };
+    for (unsigned i = 0; i < sizeof(auth_names) / sizeof(auth_names[0]); ++i) {
+        if (!strcmp(base, auth_names[i])) return apple_auth_boot_arg("ios-auth-compat");
+    }
+    static const char *const store_names[] = {
+        "AppStore", "appstored", "itunesstored", "amsaccountsd", "amsengagementd",
+        "storekitd", "jetpackassetd", "itunescloudd", "MobileStore", "Music",
+        "musicd", "Podcasts", "atc", "videosubscriptionsd", "askpermissiond",
+        "Weather", "weatherd", "WeatherWidget", "Stocks", "StocksWidget",
+        "installd", "installcoordinationd", "amsondevicestoraged", "adprivacyd",
+        "promotedcontentd", "absd", "passd", "nehelper", "Passwords", "Spotlight",
+        "managedappdistributiond", "CategoriesService", "SeymourMetricsService",
+        "clipserviced", "appstorecomponentsd", "AppStoreWidgetsExtension",
+        "ProductPageExtension",
+    };
+    for (unsigned i = 0; i < sizeof(store_names) / sizeof(store_names[0]); ++i) {
+        if (!strcmp(base, store_names[i])) return apple_auth_boot_arg("ios-store-compat");
+    }
+    return false;
+}
+
 int native_marble_ui_dyld_policy(proc_t process, int call, user_addr_t argument, int error)
 {
     if (error || call != 0x5a || !csproc_get_platform_binary(process)) return error;
@@ -218,14 +260,20 @@ int native_marble_ui_dyld_policy(proc_t process, int call, user_addr_t argument,
     int length = sizeof(path);
     int path_error = vn_getpath(executable, path, &length);
     vnode_put(executable);
-    if (path_error || (!phone_ui_executable(path) && !appsync_executable(path) && !launch_services_executable(path))) return error;
+    bool auth = !path_error && apple_auth_compat_path(path);
+    if (path_error || (!auth && !phone_ui_executable(path) && !appsync_executable(path) && !launch_services_executable(path))) return error;
     struct {uint64_t input; user_addr_t output;} request;
     uint64_t flags = 0;
     if (copyin(argument, &request, sizeof(request)) || copyin(request.output, &flags, sizeof(flags))) return error;
     uint64_t previous = flags;
-    // Apple dyld's ALLOW_PATH_VARS permits the board's signed runtime library in DYLD_INSERT_LIBRARIES.
-    // The original AMFI result and code-signature/library validation remain in force.
-    flags |= 1u << 1;
+    if (auth) {
+        // AppleAuthStore needs the complete AMFI dyld policy set used by fuxi.
+        flags |= 0xbfULL;
+    } else {
+        // Apple dyld's ALLOW_PATH_VARS permits the board's signed runtime library in DYLD_INSERT_LIBRARIES.
+        // The original AMFI result and code-signature/library validation remain in force.
+        flags |= 1u << 1;
+    }
     error = copyout(&flags, request.output, sizeof(flags));
     IOLog("MarbleUI dyld path=%s flags=%llx->%llx error=%d\n", path, previous, flags, error);
     return error;
@@ -242,10 +290,6 @@ const char *native_marble_ui_environment(vnode_t executable)
     // service queues from process start, before the first CLClient request.
     if (!strcmp(path, "/usr/libexec/locationd"))
         return "FEATUREFLAGS_DISABLED=CoreLocation/CLAutoCohort";
-    // Use WiFiKit's CoreWiFi monitor for the primary Settings list. It
-    // updates the display name and power state together on the main actor.
-    if (!strcmp(path, "/Applications/Preferences.app/Preferences"))
-        return "FEATUREFLAGS_ENABLED=WiFiKit/WiFiUIStatus";
     if (launch_services_executable(path))
         return "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarbleSystemContent.dylib";
     if (power_thread_profile(path))
@@ -258,8 +302,18 @@ const char *native_marble_ui_environment(vnode_t executable)
     if (!strcmp(path, "/usr/libexec/driverkitd"))
         return "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarbleExecutablePath.dylib";
     bool layout = phone_ui_executable(path), appsync = appsync_executable(path);
-    if (!layout && !appsync) return NULL;
+    bool auth = apple_auth_compat_path(path);
+    if (!layout && !appsync && !auth) return NULL;
     IOLog("MarbleUI environment path=%s\n", path);
+    if (auth) {
+        if (layout && appsync)
+            return "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarblePhoneUI.dylib:/usr/lib/UniXNUAppSync.dylib:/usr/lib/libunixnu_apple_auth_store.dylib";
+        if (layout)
+            return "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarblePhoneUI.dylib:/usr/lib/libunixnu_apple_auth_store.dylib";
+        if (appsync)
+            return "DYLD_INSERT_LIBRARIES=/usr/lib/UniXNUAppSync.dylib:/usr/lib/libunixnu_apple_auth_store.dylib";
+        return "DYLD_INSERT_LIBRARIES=/usr/lib/libunixnu_apple_auth_store.dylib";
+    }
     if (appsync) {
         return layout ? "DYLD_INSERT_LIBRARIES=/System/Library/Extensions/NativeAdrenoMetal.bundle/MarblePhoneUI.dylib:/usr/lib/UniXNUAppSync.dylib" :
             "DYLD_INSERT_LIBRARIES=/usr/lib/UniXNUAppSync.dylib";

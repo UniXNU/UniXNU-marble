@@ -639,6 +639,10 @@ MARBLE_DYLD_INTERPOSE(marbleMGCopyMultipleAnswers, MGCopyMultipleAnswers)
 
 __attribute__((constructor)) static void initialize(void)
 {
+    // Preferences now shares the kernel environment slot with AppleAuthStore.
+    // Keep the WiFiKit feature override that previously used the slot.
+    if (!strcmp(getprogname(), "Preferences"))
+        setenv("FEATUREFLAGS_ENABLED", "WiFiKit/WiFiUIStatus", 1);
     installMotionUI();
 #ifdef MARBLE_DISPLAY_RADIUS
 #if TARGET_OS_IPHONE

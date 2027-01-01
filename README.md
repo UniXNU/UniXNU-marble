@@ -37,6 +37,16 @@ SM7475 使用 IPA 5.1。原厂设备树的 GSI 中断为 SPI 432，GIC ID 为 46
 
 排查零格时，对照 CommCenter 的 `reg.qmi`、`sig` 和 `reg.mdl`。只有当前卡的 IMS 语音可用且对应制式支持 VoPS，才在交给 CommCenter 的副本中适配语音域。切换制式后从当前 PLMN 重新查询运营商名。主机运行 `python3 -m unittest discover -s scripts -p 'test_marble_nas.py'` 和 `python3 -m unittest discover -s scripts -p 'test_marble_wan.py'` 可验证这些路径。
 
+## Apple ID、iCloud 与 App Store
+
+[AppleAuthStore 子模块](drivers/AppleAuthStore) 提供无 SEP 板上的 AuthKit、Apple Account、iCloud、APNs、App Store 与 FairPlay 用户态兼容层。运行镜像默认包含兼容 dylib、`/usr/libexec/unixnu-anisetted`（回环 6969）和 `/usr/libexec/unixnu-nacd`（回环 19836）；`sapd` 是可选旧 NAC 回退，只有设置 `MARBLE_ENABLE_SAPD=1` 才构建，`MARBLE_ENABLE_NACD=0` 可关闭 nacd。
+
+首次构建需要访问 GitHub 获取固定版本的 apple-auth v0.1.6、MbedTLS 3.6.2、Unicorn 2.1.1 和 iOSStore，并缓存到工作区 `.cache/apple-auth-deps`；启用 SAPD 还会从 Apple CDN 获取 FairPlay 引擎与 AOSKit。主机构建不需要 Apple ID。首次在设备上使用 iCloud 登录时，nacd 从 Apple CDN 按需下载固定版本的 macOS 27.0.1 `AppleAccount` 与 `apsd` 切片并缓存到 Data 卷的 `/private/var/db/unixnu-auth/nac`，镜像不携带这些 Apple 二进制。
+
+接入后的 `MarbleUiPolicy27.c` 通过现有 exec/AMFI 钩子把兼容 dylib 注入认证、iCloud 与商店进程，并把对应 dyld 策略扩展到 `0xbf`；`MarbleMetal.c` 把 addon 的 `apple-auth/lib` 和 `apple-auth/bin` 分别并入 `/usr/lib` 与 `/usr/libexec`。不需要新增或重编 XNU 补丁。`ios-auth-compat` 和 `ios-store-compat` 默认开启，可在内核启动参数中置 0 关闭。现有 RootWatchdog 策略仍默认停用 `com.apple.gamed` 与 `com.apple.icloud.findmydeviced`；kernel FairPlay pager 尚未接入，当前使用用户态 FairPlay 路径。
+
+在设备上通过「设置」登录专用测试 Apple ID，并自行完成 Apple 的二次验证；不要把密码或验证码交给构建工具。查看服务状态可在设备上运行 `launchctl print system/org.unixnu.anisetted`、`launchctl print system/org.unixnu.nacd`，以及 `log show --last 5m --predicate 'process IN {"unixnu-anisetted","unixnu-nacd"}'`。这些兼容守护进程以 root 运行且不使用沙箱，Keychain 保护类会降级到软件 AKS 可用的级别，不提供硬件数据保护。
+
 ## 通过局域网连接 SSH
 
 构建时，`inputs/ssh` 下的 `id_ed25519.pub`、`dropbear.tar.bz2` 和 `dash.tar.gz` 用于安装 SSH 服务。未提供公钥时跳过安装。私钥留在主机上。

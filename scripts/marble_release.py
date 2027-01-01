@@ -156,6 +156,14 @@ def configuration(report):
                 boot_args_sha256=hashlib.sha256(report['boot_args'].encode()).hexdigest())
 
 
+def apple_auth_configuration(report):
+    if report is None:
+        return None
+    if not isinstance(report, dict):
+        return report
+    return {key: report.get(key) for key in ('commit', 'binaries', 'sapd', 'nacd')}
+
+
 def compare_reference(current, reference):
     # Each boot image carries a freshly generated random seed.
     if current.get('dirty') is not False or reference.get('dirty') is not False:
@@ -163,6 +171,9 @@ def compare_reference(current, reference):
     fields = ('device', 'modules', 'system', 'kernel', 'source_date_epoch',
               'inputs', 'xcode', 'ssh', 'configuration', 'shader_index')
     changed = [k for k in fields if k not in current or current[k] != reference.get(k)]
+    if (apple_auth_configuration(current.get('apple_auth_store')) !=
+            apple_auth_configuration(reference.get('apple_auth_store'))):
+        changed.append('apple_auth_store')
     if changed:
         raise SystemExit('build reference differs: ' + ', '.join(changed))
     if current['shader_pack'] != reference['shader_pack']:
@@ -191,6 +202,8 @@ def verify(reference=None):
         raise SystemExit('boot configuration or shader keys differ from build.json')
     if lock['shader_pack'] != digest(BUILD / 'runtime/air-cache-system.nmpack'):
         raise SystemExit('shader pack differs from build.json')
+    if lock.get('apple_auth_store') != apple_auth_store_report():
+        raise SystemExit('AppleAuthStore build report differs from build.json')
     if reference is not None:
         compare_reference(lock, json.loads(reference.read_text()))
     print(f"{report['image_sha256']}  {image.name}")
@@ -206,7 +219,13 @@ def record():
                  if name.startswith(('firmware/', 'kernel/', 'mesa-', 'voice/', 'runtime/', 'ssh/'))
                  and not name.endswith('/')},
          configuration=configuration(report),
+         apple_auth_store=apple_auth_store_report(),
          shader_index=shader_index((BUILD / 'runtime/air-cache-system.nmpack').read_bytes()),
          shader_pack=digest(BUILD / 'runtime/air-cache-system.nmpack'),
          xcode=subprocess.check_output(['xcodebuild', '-version'], text=True).splitlines(),
          ssh=(INPUTS / 'ssh/id_ed25519.pub').is_file(), image_sha256=report['image_sha256']))
+
+
+def apple_auth_store_report():
+    path = BUILD / 'apple-auth-store.json'
+    return json.loads(path.read_text()) if path.is_file() else None

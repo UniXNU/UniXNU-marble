@@ -528,6 +528,9 @@ def runtime_build(compiler):
     cache = configure_jobs(files['xpc/launchd.plist'][1])
     bt_hashes, bt_info = stage_bluetooth(files, cache)
     info['bluetooth'] = bt_info
+    from marble_apple_auth import install_apple_auth_store
+    auth_hashes, auth_info = install_apple_auth_store(files, cache)
+    info['apple_auth_store'] = auth_info
     from marble_ssh import install_ssh
     install_ssh(files, cache, resigned_added)
     info['poster_providers'] = register_posters(cache, files)
@@ -549,7 +552,9 @@ def runtime_build(compiler):
                bytes.fromhex(info['cdhash'])} | resigned_retired
     for section in (info,info['cellular']):
         section['launchd'].update(output_sha256=digest(path),removed_jobs=sorted(ANALYSIS_JOBS),
-                                  original_entries_preserved=False)
+                                  original_entries_preserved=False,
+                                  added_jobs=sorted(set(section['launchd'].get('added_jobs', [])) |
+                                                    set(auth_info['jobs'])))
     info['cellular']['signature'] = info['launchd_signature'] = sig
     owner = runtime/'owner.trustcache'
     tc = base/'owner.trustcache'
@@ -558,7 +563,7 @@ def runtime_build(compiler):
     records = {row for row in records if row[:20] not in retired}
     for h in resigned_added:
         records.add(h + bytes([2,0,0,0]))
-    for h in (identity, ui_hash, nm_cdhash, sig['cdhash'], *bt_hashes):
+    for h in (identity, ui_hash, nm_cdhash, sig['cdhash'], *bt_hashes, *auth_hashes):
         records.add(bytes.fromhex(h)+bytes([2,0,0,0]))
     body = b''.join(sorted(records))
     owner.write_bytes(struct.pack('<I16sI',2,hashlib.sha256(body).digest()[:16],len(records))+body)
