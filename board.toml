@@ -60,7 +60,7 @@
 "panic_screen" = true
 "kernel_args" = [
   "msgbuf=1048576",
-  "cpus=8",
+  "cpus=7",
   "memory-outside=1",
   "smp=1",
   "armcpu-self-ipi=1",
@@ -78,7 +78,7 @@
   "marble-wifi-service=1",
   "marble-audio=2",
   "marble-haptics=2",
-  "rootstage-runtime-usb=1",
+  "rootstage-runtime-usb=3",
   "appsync=1",
   "gpu-ttbr=2",
   "sheng-early-retire=0",
