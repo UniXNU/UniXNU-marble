@@ -847,7 +847,7 @@ index 0000000000000000000000000000000000000000..b43e8060a72cc426979cf36834b44ef1
 +
 +}  // namespace native_latch
 diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
-index c3776abc4851498d89005a1fac9d7f048706905f..037f01ac6fd0429b334555b6818aa878ceac37fe 100644
+index c3776abc4851498d89005a1fac9d7f048706905f..4838dad49d773525d4c8b80dc3559cc01af0914a 100644
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
 @@ -1,6 +1,19 @@
@@ -856,8 +856,8 @@ index c3776abc4851498d89005a1fac9d7f048706905f..037f01ac6fd0429b334555b6818aa878
  #include "NativeLegacyRequest.h"
 +#include "NativeLatchSchedule.h"
 +#include "NativeDpuBackend.h"
-+#include "../../../package/MarbleDpu.h"
-+#include "../../../package/MarbleGpuDeadline.h"
++#include "../../package/MarbleDpu.h"
++#include "../../package/MarbleGpuDeadline.h"
 +extern "C" uint64_t marbleGpuDisplayWaitAbs;
 +extern "C" void native_adreno_display_deadline(uint64_t) __attribute__((weak_import));
 +extern "C" int sheng_dpu_vblank_register(void (*)(void *),void *);
@@ -866,7 +866,7 @@ index c3776abc4851498d89005a1fac9d7f048706905f..037f01ac6fd0429b334555b6818aa878
 +extern "C" uint64_t native_marble_vblank_count(void);
 +extern "C" bool sheng_dpu_vblank_faulted(void);
 +extern "C" volatile uint32_t marble_vblank_diag[10];
-+#include "../../../package/MarbleUbwc.h"
++#include "../../package/MarbleUbwc.h"
  // SPDX-License-Identifier: BSD-2-Clause-Patent
  // Reuse the unchanged original generic framebuffer implementation. Unknown
  // backend leaves stop; this class is not yet a published system display.

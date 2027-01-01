@@ -3,8 +3,8 @@
 #include "NativeLegacyRequest.h"
 #include "NativeLatchSchedule.h"
 #include "NativeDpuBackend.h"
-#include "../../../package/MarbleDpu.h"
-#include "../../../package/MarbleGpuDeadline.h"
+#include "../../package/MarbleDpu.h"
+#include "../../package/MarbleGpuDeadline.h"
 extern "C" uint64_t marbleGpuDisplayWaitAbs;
 extern "C" void native_adreno_display_deadline(uint64_t) __attribute__((weak_import));
 extern "C" int sheng_dpu_vblank_register(void (*)(void *),void *);
@@ -13,7 +13,7 @@ extern "C" uint64_t sheng_dpu_vblank_last_abs(void);
 extern "C" uint64_t native_marble_vblank_count(void);
 extern "C" bool sheng_dpu_vblank_faulted(void);
 extern "C" volatile uint32_t marble_vblank_diag[10];
-#include "../../../package/MarbleUbwc.h"
+#include "../../package/MarbleUbwc.h"
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Reuse the unchanged original generic framebuffer implementation. Unknown
 // backend leaves stop; this class is not yet a published system display.

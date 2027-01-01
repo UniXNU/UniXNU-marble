@@ -2,6 +2,7 @@
 import configparser
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -25,6 +26,19 @@ class ReleaseTests(unittest.TestCase):
         for section in config.sections():
             self.assertTrue(config[section]['url'].startswith('https://github.com/'))
             self.assertTrue(config[section]['path'].startswith('drivers/'))
+
+    def test_board_headers_resolve_from_driver_source(self):
+        # A build nested under the checkout can mask stale relative includes via -I.
+        includes = re.compile(r'^\s*#\s*include\s+"((?:\.\./)+package/[^"]+)"', re.M)
+        files = subprocess.check_output(
+            ['git', 'ls-files', '-z', 'drivers'], cwd=DEVICE, text=True)
+        for name in files.split('\0'):
+            path = DEVICE / name
+            if path.suffix in ('.c', '.cpp', '.h', '.hpp', '.mm'):
+                for header in includes.findall(path.read_text(errors='replace')):
+                    resolved = (path.parent / header).resolve()
+                    self.assertTrue(resolved.is_relative_to(DEVICE / 'package')
+                                    and resolved.is_file(), f'{name}: {header}')
 
     def test_local_material(self):
         for name in ['out/development/marble.img', 'inputs/board.json', '.env',

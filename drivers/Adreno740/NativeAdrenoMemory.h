@@ -2,7 +2,7 @@
 #ifndef NATIVE_ADRENO_MEMORY_H
 #define NATIVE_ADRENO_MEMORY_H
 #include <IOKit/IOTypes.h>
-#include "../../../package/MarbleDisplaySlots.h"
+#include "../../package/MarbleDisplaySlots.h"
 #include <stddef.h>
 #include <stdint.h>
 class IOBufferMemoryDescriptor;

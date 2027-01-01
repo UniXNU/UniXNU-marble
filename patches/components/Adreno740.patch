@@ -1580,14 +1580,14 @@ index ef5d1bfc323385c484d6be5a8ab52e3c850a99da..e68207609f26978c77d34daf77823029
 +    return NativeAdrenoMaintainPhysicalSpans(spans_,span_count_,offset,bytes,op);
 +}
 diff --git a/NativeAdrenoMemory.h b/NativeAdrenoMemory.h
-index 9c893a3bdd30a81db07d7055ea1fc109a4b7f347..b8e2c963dfb0642e7345c1722b7a4b9ef62bdc9c 100644
+index 9c893a3bdd30a81db07d7055ea1fc109a4b7f347..da070d842d552bcab9b4aa8a92a15df0aebb9576 100644
 --- a/NativeAdrenoMemory.h
 +++ b/NativeAdrenoMemory.h
 @@ -2,25 +2,43 @@
  #ifndef NATIVE_ADRENO_MEMORY_H
  #define NATIVE_ADRENO_MEMORY_H
  #include <IOKit/IOTypes.h>
-+#include "../../../package/MarbleDisplaySlots.h"
++#include "../../package/MarbleDisplaySlots.h"
  #include <stddef.h>
  #include <stdint.h>
  class IOBufferMemoryDescriptor;
