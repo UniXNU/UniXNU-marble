@@ -14,7 +14,7 @@ SDX_REVISION = 'e177c44b1c79b9c2d82dd8776ed8acca91cc8973'
 
 def qcom_source():
     path = Path(os.environ.get('MARBLE_QCOM_BASEBAND',
-                               ROOT.parents[1] / 'work/upstream/QcomBaseband-marble')).resolve()
+                               ROOT / 'drivers/QcomBaseband')).resolve()
     if not (path / 'baseband/QcomBaseband.h').is_file():
         raise ValueError('Set MARBLE_QCOM_BASEBAND to QcomBaseband dd0199c (see README.md)')
     return path
@@ -32,7 +32,7 @@ def apply_patch(directory, patch, *options):
 
 def stage_xigua(qcom, out):
     """Check every imported file before applying the board-local IMS change."""
-    source = Path(os.environ.get('MARBLE_XIGUA', ROOT.parents[1] / 'work/upstream/unixnu-xigua'))
+    source = Path(os.environ.get('MARBLE_XIGUA', ROOT / 'drivers/unixnu-xigua'))
     manifest = json.loads(MANIFEST.read_text())
     vendor = out / 'xigua'
     vendor.mkdir(exist_ok=True)
@@ -52,7 +52,7 @@ def stage_xigua(qcom, out):
 def prepare_bridge(qcom, out):
     # The board still consumes xigua audio/IMS and SM7475 IPA headers.
     stage_xigua(qcom, out)
-    source = Path(os.environ.get('MARBLE_SDX70', ROOT.parents[1] / 'work/upstream/QcomSdx70Baseband'))
+    source = Path(os.environ.get('MARBLE_SDX70', ROOT / 'drivers/QcomSdx70Baseband'))
     # Export the exact fuxi integration revision, independent of checkout state.
     # Keep the upstream relative includes and isolate them from board headers.
     tree = out / 'marble-sdx'

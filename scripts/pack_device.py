@@ -28,7 +28,7 @@ def original_apple_adt(root, profile):
         raise ValueError('Target Apple device tree differs from its pinned digest')
     data = im4p_payload(path.read_bytes())
     if data.startswith((b'bvx2', b'bvxn', b'bvx-')):
-        packed, decoded = root / 'apple.adt.lzfse', root / 'apple.adt'
+        packed, decoded = BUILD / 'apple.adt.lzfse', BUILD / 'apple.adt'
         packed.write_bytes(data)
         subprocess.run(['/usr/bin/compression_tool', '-decode', '-a', 'lzfse', '-i', str(packed),
                         '-o', str(decoded)], check=True)

@@ -14,9 +14,7 @@ import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 DEVICE = Path(__file__).resolve().parents[1]
-WORK = DEVICE.parent
-ROOT_WS = WORK.parent
-NM_REPO = WORK / 'upstream/NativeMetal'
+NM_REPO = DEVICE / 'drivers/NativeMetal'
 UNIXNU_SOURCE = DEVICE / 'kits/UniXNU'
 from target import INPUTS, IOS_TARGET, DEPLOYMENT_TARGET, PAGE_SIZE
 MESA_SRC = INPUTS / 'mesa-source'
@@ -89,7 +87,7 @@ def build_rust_ffi(out_dir: Path) -> Path:
     std_vendor = Path(sysroot) / 'lib/rustlib/src/rust/library/vendor'
     run([
         'cargo', '+1.98.0', '-Z', 'build-std=std,panic_unwind',
-        'build', '--release', '--offline',
+        'build', '--release', '--locked', '--offline',
         '--config', 'source.crates-io.replace-with="rust-std-vendor"',
         '--config', f'source.rust-std-vendor.directory="{std_vendor}"',
         '--manifest-path', NM_REPO / 'Cargo.toml',

@@ -28,6 +28,7 @@ INCLUDES = [PKG/'MarblePkg/Include', SRC/'ArmSmmu4K', SRC/'Ath12kWifi/include',
 
 
 def board_sources():
+    subprocess.run([sys.executable, IRIS/'tools/fetch-sources.py'], check=True)
     subprocess.run([sys.executable, SRC/'QcaBluetooth/tools/prepare-linux.py'], check=True)
     for record in sorted(BOOT.glob('*.command.json')):
         old = Path(json.loads(record.read_text())['source'])

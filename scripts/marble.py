@@ -12,6 +12,8 @@ from target import BUILD, IMAGE, OUTPUT, SYSTEM, WORKSPACE
 PACKAGE = BUILD / 'package'
 SCRIPTS = Path(__file__).resolve().parent
 PYTHON = WORKSPACE / 'tools/marble-build/venv/bin/python'
+if not PYTHON.is_file():
+    PYTHON = Path(sys.executable)
 
 
 def status():

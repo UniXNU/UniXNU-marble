@@ -4,6 +4,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from target import DEVICE, XNU_16K_DIR, BUILD
+from kernel_toolchain import relocate
 
 
 def _compile_patched(out, src, patch, record, name):
@@ -12,10 +13,10 @@ def _compile_patched(out, src, patch, record, name):
     subprocess.run(['patch', '-s', '-F0', str(source), str(patch)], check=True)
     obj = out / (Path(name).stem + '.o')
     cmd = json.loads(record.read_text().strip().rstrip(','))
-    args = list(cmd['arguments'])
-    args[args.index(cmd['file'])] = str(source)
+    args = [relocate(arg) for arg in cmd['arguments']]
+    args[args.index(relocate(cmd['file']))] = str(source)
     args[args.index('-o') + 1] = str(obj)
-    subprocess.run(args + ['-iquote', str(src.parent)], cwd=cmd['directory'], check=True)
+    subprocess.run(args + ['-iquote', str(src.parent)], cwd=relocate(cmd['directory']), check=True)
     return obj
 
 
@@ -38,7 +39,7 @@ def network_core(archive):
         return core
     necp_obj = _compile_patched(out, necp_src, necp_patch, necp_rec, 'necp.c')
     clutch_obj = _compile_patched(out, clutch_src, clutch_patch, clutch_rec, 'sched_clutch.c')
-    files = filelist.read_text().splitlines()
+    files = [relocate(line) for line in filelist.read_text().splitlines()]
     files[files.index(str(necp_rec.with_suffix('')))] = str(necp_obj)
     files[files.index(str(clutch_rec.with_suffix('')))] = str(clutch_obj)
     (out / 'objects').write_text('\n'.join(files) + '\n')

@@ -93,7 +93,7 @@ def kernel_build():
     units = list(board.board_sources())
     units.append((board.BOOT / 'MarbleExecutableDirectory27.command.json',
                   board.PKG / 'runtime/MarbleExecutableDirectory27.c'))
-    voice_dir = os.environ.get('MARBLE_VOICE_DIR', WORKSPACE / 'cache/marble-voice-local/packs')
+    voice_dir = os.environ.get('MARBLE_VOICE_DIR', INPUTS / 'voice/packs')
     extra_units, cellular, audio_mod, abi_mod = board.prepare_cellular(work, voice_dir)
     units.extend(extra_units)
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -251,7 +251,7 @@ def stage_bluetooth(files, cache):
                         sort_keys=True).encode() + b'\n'
     files['bluetooth-bin/QcaBluetooth.runtime'] = (0o644, marker)
     manifest = json.loads((DEVICE / 'firmware/bluetooth/manifest.json').read_text())
-    fw_src = DEVICE / '.cache/firmware/marble/qca'
+    fw_src = INPUTS / 'firmware/qca'
     if not fw_src.is_dir():
         raise FileNotFoundError(f'Missing marble Bluetooth firmware cache: {fw_src}')
     for name, expected in sorted(manifest['files'].items()):
