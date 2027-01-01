@@ -61,7 +61,7 @@ int native_marble_metadata_directory_access(proc_t process, vnode_t directory, i
 /* PRUpdater authenticates the host in the opposite direction to PosterBoard's
  * client lookup. Match both signed identity and installed executable, and
  * leave verification of com.apple.runningboard.posterkit.host to PosterKit. */
-static boolean_t marble_poster_executable(proc_t process, const char *expected)
+static boolean_t marble_matches_executable(proc_t process, const char *expected)
 {
     vnode_t executable = proc_getexecutablevnode(process);
     if (!executable) return FALSE;
@@ -81,10 +81,37 @@ static boolean_t marble_poster_provider(proc_t process)
     if (!identity) return FALSE;
     for (unsigned i = 0; i < sizeof(providers) / sizeof(providers[0]); ++i)
         if (!strcmp(identity, providers[i].identifier) &&
-            marble_poster_executable(process, providers[i].executable)) return TRUE;
+            marble_matches_executable(process, providers[i].executable)) return TRUE;
     return FALSE;
 }
 
+static boolean_t marble_same_user(proc_t actor, proc_t target)
+{
+    kauth_cred_t actor_cred = kauth_cred_proc_ref(actor);
+    kauth_cred_t target_cred = kauth_cred_proc_ref(target);
+    int same_user = kauth_cred_getuid(actor_cred) == kauth_cred_getuid(target_cred);
+    kauth_cred_unref(&actor_cred);
+    kauth_cred_unref(&target_cred);
+    return same_user;
+}
+
+/* CoreFollowUp reads its host's signed entitlements over XPC. The framework
+ * still checks com.apple.private.followup on the actual host signature. */
+static boolean_t marble_followup_host_query(proc_t actor, proc_t target, unsigned operation)
+{
+    if (operation != CS_OPS_STATUS && operation != CS_OPS_ENTITLEMENTS_BLOB &&
+        operation != CS_OPS_DER_ENTITLEMENTS_BLOB) return FALSE;
+    const char *client = csproc_get_identity(actor);
+    if (!client || strcmp(client, "com.apple.AppleAccountUI.AAUIFollowUpExtension")) return FALSE;
+    const char *host = csproc_get_identity(target);
+    if (!host || strcmp(host, "com.apple.Preferences")) return FALSE;
+    return marble_same_user(actor, target) &&
+        marble_matches_executable(actor, "/System/Library/PrivateFrameworks/AppleAccountUI.framework/"
+            "PlugIns/AAUIFollowUpExtension.appex/AAUIFollowUpExtension") &&
+        marble_matches_executable(target, "/Applications/Preferences.app/Preferences");
+}
+
+volatile uint64_t marble_followup_signature_queries;
 volatile uint64_t marble_poster_signature_queries;
 int native_marble_poster_signature_query(proc_t actor, proc_t target, unsigned operation)
 {
@@ -93,18 +120,17 @@ int native_marble_poster_signature_query(proc_t actor, proc_t target, unsigned o
          operation != CS_OPS_ENTITLEMENTS_BLOB &&
          operation != CS_OPS_DER_ENTITLEMENTS_BLOB) ||
         !csproc_get_platform_binary(actor) || !csproc_get_platform_binary(target)) return 0;
+    if (marble_followup_host_query(actor, target, operation)) {
+        __atomic_fetch_add(&marble_followup_signature_queries, 1, __ATOMIC_RELAXED);
+        return 1;
+    }
     boolean_t from_host = !strcmp(proc_best_name(actor), "PosterBoard");
     proc_t host = from_host ? actor : target;
     const char *host_id = csproc_get_identity(host);
     if (!host_id || strcmp(host_id, "com.apple.PosterBoard") ||
-        !marble_poster_executable(host, "/Applications/PosterBoard.app/PosterBoard")) return 0;
+        !marble_matches_executable(host, "/Applications/PosterBoard.app/PosterBoard")) return 0;
     if (!from_host && !marble_poster_provider(actor)) return 0;
-    kauth_cred_t actor_cred = kauth_cred_proc_ref(actor);
-    kauth_cred_t target_cred = kauth_cred_proc_ref(target);
-    int same_user = kauth_cred_getuid(actor_cred) == kauth_cred_getuid(target_cred);
-    kauth_cred_unref(&actor_cred);
-    kauth_cred_unref(&target_cred);
-    if (!same_user) return 0;
+    if (!marble_same_user(actor, target)) return 0;
     __atomic_fetch_add(&marble_poster_signature_queries, 1, __ATOMIC_RELAXED);
     return 1;
 }
