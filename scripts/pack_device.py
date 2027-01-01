@@ -183,6 +183,8 @@ def pack(kernel, runtime_dir, destination):
             raise ValueError('Original target trust cache differs: ' + cache.name)
     subprocess.run([sys.executable, str(DEVICE / 'kits/UniXNU/scripts/bundle-ipsw-trust.py'),
                     str(payloads / 'kernel.macho.trustcache'), *map(str, caches), str(owner)], check=True)
+    # The bundler's host paths belong in build reports, outside the boot volume.
+    (payloads / 'kernel.macho.trustcache.json').replace(out / 'kernel.macho.trustcache.json')
     tree, _ = read_adt((INPUTS / 'identity.adt').read_bytes())
     chosen = next(node[0] for node in tree[1] if node[0]['name'] == b'chosen\0')
     identity = f'{int.from_bytes(chosen["unique-chip-id"], "little"):x}'

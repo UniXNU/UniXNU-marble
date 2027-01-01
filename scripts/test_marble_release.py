@@ -47,7 +47,8 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', name],
                                                cwd=DEVICE).returncode, 0)
-        self.assertFalse(any('id_ed25519' in name for name in release.local_files()))
+        self.assertFalse(any('id_ed25519' in name and name != 'ssh/id_ed25519.pub'
+                             for name in release.local_files()))
 
     def test_missing_resources(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -67,6 +68,18 @@ class ReleaseTests(unittest.TestCase):
         for record in records:
             self.assertRegex(record['upstream_commit'], '^[a-f0-9]{40}$')
             self.assertTrue(Path(record['local']).is_relative_to('firmware/source'))
+
+    def test_reference_compares_recipe_and_shader_coverage(self):
+        data = dict(dirty=False, device='a', modules={}, system='b', kernel='c',
+                    source_date_epoch=1, inputs={}, xcode=['Xcode'], ssh=False,
+                    configuration={'panel_hz': 120}, shader_index={'count': 2},
+                    shader_pack='cache', image_sha256='image1')
+        release.compare_reference(data, dict(data, image_sha256='image2'))
+        for key in ('configuration', 'modules', 'inputs', 'shader_index'):
+            with self.subTest(key=key), self.assertRaisesRegex(SystemExit, key):
+                release.compare_reference(data, dict(data, **{key: 'different'}))
+        with self.assertRaisesRegex(SystemExit, 'clean'):
+            release.compare_reference(data, dict(data, dirty=True))
 
     def test_corrupted_image(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(release, 'OUTPUT', Path(tmp)):

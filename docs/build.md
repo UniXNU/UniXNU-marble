@@ -58,6 +58,12 @@ CI 在干净的 macOS 检出中设置上述两个绝对路径，运行 `scripts/
 
 独立检出默认使用 `out/inputs`、`out/build`、`out/development`。原有工作区通过指向设备仓的 `./marble` 启动时沿用 `outputs/UniXNU_marble/`。迁移旧工作区时，补齐 `inputs/xnu-16k`、`inputs/voice`、`inputs/firmware/qca` 和 `inputs/firmware/uefi/SILICIUM_UEFI.fd`。资源目录必须独立于可清理的构建缓存。
 
+## 核对两次出包
+
+保存参考任务的 `build.json`。在同一提交的另一份干净检出中完成打包，执行 `./marble verify --reference /path/to/reference/build.json`。命令校验本次镜像和签名，核对两个任务的 Git 提交、子模块、系统与内核版本、Xcode、清单中的输入摘要、启动配置和着色器键集合。配置或键集合发生变化时返回非零退出码。相同键的 AIR 二进制差异会单独报告。
+
+设备树在打包时使用系统随机源生成 `random-seed`。镜像 SHA-256 用于校验该次产物的传输和存储完整性。跨任务复现范围是构建配置和资源覆盖，编译器输出、签名和镜像字节可能变化。
+
 ## 依赖维护
 
 - `git submodule status --recursive` 显示当前驱动。升级时在对应子模块检出目标提交，确认远程可取，提交设备仓的 gitlink。NativeMetal 主机编译器和设备插件取自同一检出。

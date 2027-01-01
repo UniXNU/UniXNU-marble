@@ -33,6 +33,7 @@ def local_files():
         for lib in MESA_LIBS:
             yield folder + '/' + lib
     if (INPUTS / 'ssh/id_ed25519.pub').is_file():
+        yield 'ssh/id_ed25519.pub'
         yield 'ssh/dropbear.tar.bz2'
         yield 'ssh/dash.tar.gz'
 
@@ -139,9 +140,36 @@ def verify_graphics():
         revisions.add(entry[128:128+length].split(b'-tpcap')[0])
     if len(revisions) != 1 or not all(next(iter(revisions)) in d for d in (plugin, host.read_bytes())):
         raise SystemExit('AIR compiler and driver versions differ')
+    return shader_index(cache)
 
 
-def verify():
+def shader_index(cache):
+    count, = struct.unpack_from('<I', cache, 8)
+    keys = sorted(cache[16 + i*48:48 + i*48] for i in range(count))
+    return dict(count=count, keys_sha256=hashlib.sha256(b''.join(keys)).hexdigest())
+
+
+def configuration(report):
+    keys = ('usb_owner', 'enabled_cpu_affinities', 'panel_hz', 'gpu_abi',
+            'hardware_dtb_sha256', 'storage_profile_sha256', 'dsp_sha256')
+    return dict({key: report[key] for key in keys},
+                boot_args_sha256=hashlib.sha256(report['boot_args'].encode()).hexdigest())
+
+
+def compare_reference(current, reference):
+    # Each boot image carries a freshly generated random seed.
+    if current.get('dirty') is not False or reference.get('dirty') is not False:
+        raise SystemExit('build comparison requires two clean source revisions')
+    fields = ('device', 'modules', 'system', 'kernel', 'source_date_epoch',
+              'inputs', 'xcode', 'ssh', 'configuration', 'shader_index')
+    changed = [k for k in fields if k not in current or current[k] != reference.get(k)]
+    if changed:
+        raise SystemExit('build reference differs: ' + ', '.join(changed))
+    if current['shader_pack'] != reference['shader_pack']:
+        print('AIR payload hashes differ for matching shader keys')
+
+
+def verify(reference=None):
     report = json.loads((OUTPUT / 'image.json').read_text())
     if report['system_build'] != SYSTEM['build'] or report['kernel_base'] != KERNEL['ipsw']['build']:
         raise SystemExit('image.json targets a different OS or kernel')
@@ -158,7 +186,13 @@ def verify():
         raise SystemExit('image source revisions differ from checkout')
     if lock['image_sha256'] != report['image_sha256']:
         raise SystemExit('image and build reports differ')
-    verify_graphics()
+    index = verify_graphics()
+    if lock['configuration'] != configuration(report) or lock['shader_index'] != index:
+        raise SystemExit('boot configuration or shader keys differ from build.json')
+    if lock['shader_pack'] != digest(BUILD / 'runtime/air-cache-system.nmpack'):
+        raise SystemExit('shader pack differs from build.json')
+    if reference is not None:
+        compare_reference(lock, json.loads(reference.read_text()))
     print(f"{report['image_sha256']}  {image.name}")
 
 
@@ -169,8 +203,10 @@ def record():
          system=SYSTEM['build'], kernel=KERNEL['ipsw']['build'],
          source_date_epoch=int(os.environ['SOURCE_DATE_EPOCH']),
          inputs={name: digest(INPUTS / name) for name in local_files()
-                 if name.startswith(('firmware/', 'kernel/', 'mesa-', 'voice/', 'runtime/'))
+                 if name.startswith(('firmware/', 'kernel/', 'mesa-', 'voice/', 'runtime/', 'ssh/'))
                  and not name.endswith('/')},
+         configuration=configuration(report),
+         shader_index=shader_index((BUILD / 'runtime/air-cache-system.nmpack').read_bytes()),
          shader_pack=digest(BUILD / 'runtime/air-cache-system.nmpack'),
          xcode=subprocess.check_output(['xcodebuild', '-version'], text=True).splitlines(),
          ssh=(INPUTS / 'ssh/id_ed25519.pub').is_file(), image_sha256=report['image_sha256']))
