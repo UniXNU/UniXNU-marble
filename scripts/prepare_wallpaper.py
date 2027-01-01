@@ -9,10 +9,12 @@ import subprocess
 from marble_display_geometry import display_geometry, display_layout
 
 
-def wallpaper_resources(ios_root, identity, cache):
+def wallpaper_resources(ios_root, identity, cache, omit_ids=()):
     source = ios_root / 'Library/Wallpaper'
     cache.mkdir(parents=True, exist_ok=True)
     resources = {}
+    omit_ids = {int(value) for value in omit_ids}
+    omitted = []
     converted = 0
     native = 0
     display, layout = display_geometry(), display_layout()
@@ -64,6 +66,9 @@ def wallpaper_resources(ios_root, identity, cache):
             if not wallpaper.is_dir():
                 continue
             metadata = plistlib.loads((wallpaper / 'Wallpaper.plist').read_bytes())
+            if metadata.get('identifier') in omit_ids:
+                omitted.append(int(metadata['identifier']))
+                continue
             # Titanium's original asset name exceeds the 160-byte addon path field.
             names = {'Seamless-High-Contrast-Alpha-Noise.png': 'AlphaNoise.png'}
             if collection.name == 'Titanium-D83-D84.wallpaperCollection':
@@ -97,10 +102,22 @@ def wallpaper_resources(ios_root, identity, cache):
             resources[f'wallpaper/{target}/Wallpaper.plist'] = (
                 0o644, plistlib.dumps(metadata, fmt=plistlib.FMT_BINARY))
 
+    if omitted:
+        for key, (mode, data) in list(resources.items()):
+            if not key.endswith('/WallpaperCollection.plist'):
+                continue
+            metadata = plistlib.loads(data)
+            order = metadata.get('order')
+            if isinstance(order, list) and any(value in omit_ids for value in order):
+                metadata['order'] = [value for value in order if value not in omit_ids]
+                resources[key] = (mode, plistlib.dumps(metadata, fmt=plistlib.FMT_BINARY))
+
     defaults = plistlib.loads((source / 'DefaultWallpapers~iphone.plist').read_bytes())
     default = defaults['default']
     if default['collectionIdentifier'] not in collections:
         raise ValueError('Default wallpaper collection is absent from the restore volume')
+    if default.get('wallpaperIdentifier') in omit_ids:
+        raise ValueError('Refusing to omit the default wallpaper')
     for model in (identity['product'], identity['compatible_device_fallback']):
         defaults[model] = {'default': dict(default)}
     resources['wallpaper/DefaultWallpapers~iphone.plist'] = (
@@ -113,4 +130,4 @@ def wallpaper_resources(ios_root, identity, cache):
                 collections=order['order'], native_variants=native,
                 converted_layers=converted, files=len(resources),
                 resource_bytes=sum(len(data) for _, data in resources.values()),
-                default=default)
+                omitted_wallpapers=sorted(omitted), default=default)

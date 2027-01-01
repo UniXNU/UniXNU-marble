@@ -329,7 +329,8 @@ def configure_jobs(data):
 def install_wallpapers(files, info):
     from prepare_wallpaper import wallpaper_resources
     identity = json.loads((DEVICE / 'profiles/wallpaper.json').read_text())
-    resources, report = wallpaper_resources(system, identity, BUILD / 'wallpaper-cache')
+    resources, report = wallpaper_resources(system, identity, BUILD / 'wallpaper-cache',
+                                            omit_ids=identity.get('omit_wallpaper_ids', ()))
     for key in list(files):
         if key.startswith(('wallpaper/', 'wp-local/')):
             del files[key]
