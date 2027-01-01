@@ -139,8 +139,6 @@ def air_flags(mesa_build: Path) -> list[str]:
 def build_air_precompiler(out_dir: Path) -> Path:
     """Compile host and device AIR from the same compiler sources and cache ABI."""
     mesa = INPUTS / 'mesa-host'
-    if not mesa.is_dir():
-        return INPUTS / 'nm_air_precompile'
     out_dir.mkdir(parents=True, exist_ok=True)
     air = NM_REPO / 'cpp/air-to-nir'
     sources = [air / 'src' / name for name in AIR_SOURCES] + [air / 'tools/nm_air_precompile.cpp']

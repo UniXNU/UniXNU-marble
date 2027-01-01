@@ -12,6 +12,7 @@ from root_control import RootUsb
 from root_ui import memory_for
 from capture_resident import kernel_symbols, capture_processes
 
+from target import BUILD
 DEVICE = Path(__file__).resolve().parents[1]
 RUNTIME_FIELDS = ('ready', 'opens', 'writes', 'frames', 'loud_frames', 'queued_segments', 'consumed_segments',
     'hardware_starts', 'hardware_stops', 'rejected_packets', 'last_error', 'peak_pcm', 'queue_high_water',
@@ -182,7 +183,7 @@ def capture(kernel, output, plugin=None, probe=None):
             (output / 'kernel.log').write_bytes(log)
             (output / 'haptics.log').write_text('\n'.join(line[:2000] for line in log.decode(errors='replace').splitlines()
                 if any(word in line.lower() for word in ('haptic', 'actuator', 'virtualaudio', 'audiomxd')))+'\n')
-            layout = json.loads((DEVICE.parents[1] / 'outputs/UniXNU_marble/build/kernel/kernel.layout.json').read_text())
+            layout = json.loads((BUILD / 'kernel/kernel.layout.json').read_text())
             processes = capture_processes(memory, symbols, layout['proc'])
             (output / 'processes.json').write_text(json.dumps(processes, indent=2)+'\n')
             report['audio_processes'] = [p for p in processes if any(word in p['name'].lower()

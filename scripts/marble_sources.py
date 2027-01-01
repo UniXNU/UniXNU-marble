@@ -75,6 +75,7 @@ def stage_shared_stack(destination):
         stage_shared(name, destination / 'drivers' / target)
     for name in ('ArmSmmu4K', 'AdrenoPM4', 'AdrenoFirmware', 'XnuPrelink'):
         stage_shared(name, destination / 'kits' / name)
+    from target import ROOT
     references = destination / 'refer'
     references.mkdir(exist_ok=True)
     pins = json.loads((DEVICE / 'profiles/references.json').read_text())
@@ -84,7 +85,7 @@ def stage_shared_stack(destination):
             continue
         source = DEVICE.parent / 'UniXNU/refer' / name
         if not source.exists():
-            source = DEVICE.parents[1] / 'outputs/UniXNU_marble/references' / name
+            source = ROOT / 'references' / name
             if not source.exists():
                 source.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.TemporaryDirectory(dir=source.parent) as temp:

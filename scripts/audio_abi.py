@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKSPACE = ROOT.parents[1]
 from target import SDK, IOS_TARGET
 DEFAULT_TREE = SDK / 'tree'
 DEFAULT_KERNELCACHE = SDK / 'kernelcache.decompressed'

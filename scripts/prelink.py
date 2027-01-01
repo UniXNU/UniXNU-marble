@@ -10,7 +10,6 @@ import subprocess
 import sys
 
 REPO = Path(__file__).resolve().parent.parent
-WORKSPACE = REPO.parent.parent
 from target import SDK, KERNEL, PROFILE as KERNEL_PROFILE
 DEFAULT_KERNELCACHE = SDK / 'kernelcache.decompressed'
 DEFAULT_REFERENCE = SDK / 'tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf'

@@ -4,8 +4,8 @@ import argparse
 from pathlib import Path
 import subprocess
 
-ROOT = Path(__file__).resolve().parents[2] / 'UniXNU'
-OUT = ROOT / 'build/marble_gpu_host'
+from target import BUILD
+OUT = BUILD / 'marble_gpu_host'
 FLAGS = ['-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-deprecated-volatile', '-fsanitize=address,undefined']
 CASES = {
     'memory': ['NativeAdrenoMemory'],

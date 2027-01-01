@@ -122,8 +122,7 @@ def prepare_cellular(out, voice_dir):
     speaker_header(voice.parent/'vendor_acdb', out/'MarbleSpeakerInputs.inc')
     feedback_header(voice.parent/'vendor_acdb', out/'MarbleFeedbackInputs.inc')
     inc = out/'MarbleVoiceInputs.inc'
-    if not inc.is_file():
-        header(voice/'single.pack', inc, voice)
+    header(voice/'single.pack', inc, voice)
     audio.prepare(out)
     slots = audio.stock(abi.Collection(abi.DEFAULT_KERNELCACHE), abi.derive_class)
     extra_units.extend((None, PKG/name) for name in ('MarbleModem.cpp', 'MarbleCodecDevice.cpp', 'MarbleIpaFirmware.c'))

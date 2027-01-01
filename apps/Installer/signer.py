@@ -4,7 +4,7 @@ import shutil
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from target import DEPLOYMENT_TARGET
+from target import DEPLOYMENT_TARGET, ROOT
 
 def build(out, host=False):
     src = Path(__file__).resolve().parents[2]/'kits/UniXNU/scripts/appsync'
@@ -38,4 +38,4 @@ def build(out, host=False):
 
 if __name__ == '__main__':
     import sys
-    print(build(Path(__file__).resolve().parents[4]/'outputs/UniXNU_marble/Installer', '--host' in sys.argv))
+    print(build(ROOT / 'Installer', '--host' in sys.argv))

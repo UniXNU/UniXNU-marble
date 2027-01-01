@@ -65,7 +65,7 @@ def pack_boot_image(out, platform, payload, name):
     raw = bytearray(shim.read_bytes() + fd.read_bytes() + payload)
     struct.pack_into('<Q', raw, 16, (len(raw) + 0x1fffff) & ~0x1fffff)
     kernel = out / 'firmware.bin'
-    kernel.write_bytes(gzip.compress(raw, 6) + (platform / 'inputs/marble_live.dtb').read_bytes())
+    kernel.write_bytes(gzip.compress(raw, 6, mtime=0) + (platform / 'inputs/marble_live.dtb').read_bytes())
     output = out / name
     subprocess.run([sys.executable, firmware / 'Resources/Scripts/mkbootimg.py',
                     '--kernel', kernel, '--ramdisk', firmware / 'Resources/ramdisk',

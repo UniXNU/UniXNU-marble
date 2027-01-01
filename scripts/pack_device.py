@@ -15,7 +15,7 @@ import zlib
 from adt import read_adt, write_adt
 from build_pac_uefi import pack_boot_image
 from target import (BOARD, BUILD, DEVICE, IMAGE, INPUTS, KERNEL, STORAGE, SYSTEM,
-                    WORKSPACE, digest, save, storage)
+                    digest, save, storage)
 from marble_display_geometry import display_geometry, display_layout
 
 
@@ -325,7 +325,7 @@ def pack(kernel, runtime_dir, destination):
     volume_bytes = (sum(p.stat().st_size for p in stage.rglob('*') if p.is_file()) + (4 << 20) + (1 << 20) - 1) & -(1 << 20)
     with volume.open('wb') as stream:
         stream.truncate(volume_bytes)
-    subprocess.run(['mformat', '-i', str(volume), '-v', 'MARBLEESP', '::'], check=True)
+    subprocess.run(['mformat', '-i', str(volume), '-N', '0x4D415242', '-v', 'MARBLEESP', '::'], check=True)
     subprocess.run(['mcopy', '-i', str(volume), '-s', '-Q', str(stage.parent), '::/'], check=True)
     trace = symbols.get('_native_marble_boot_events')
     trust_bytes = (payloads / 'kernel.macho.trustcache').stat().st_size

@@ -27,7 +27,6 @@ KERNEL = tomllib.loads((PROFILE / 'profile.toml').read_text())
 DEPLOYMENT_TARGET = KERNEL['ipsw']['version']
 IOS_TARGET = 'arm64e-apple-ios' + DEPLOYMENT_TARGET
 OS_VOLUME = INPUTS / 'system/os'
-DYLD_CACHE = INPUTS / 'system/cryptex/System/Library/Caches/com.apple.dyld'
 IMAGE = 'marble.img'
 
 

@@ -127,7 +127,7 @@
 "loader_inputs" = true
 
 ["package"]
-"unixnu" = ".cache/UniXNU"
+"unixnu" = "kits/UniXNU"
 "boot_partition_bytes" = 201326592
 
 ["package"."defconfig"]
@@ -137,4 +137,4 @@
 "upstream_revision" = "13e5973748a8447cbb90520c9a2dd5e65e272435"
 "soc_revision" = "88e8be4791e18e2ffa97bd58cbd451b8fd6a59f5"
 "validation" = "local-build-and-device"
-"integration_sources" = "upstream_revisions.json"
+"integration_sources" = "source_origins.json"
