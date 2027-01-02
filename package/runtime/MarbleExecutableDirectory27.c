@@ -111,6 +111,23 @@ static boolean_t marble_followup_host_query(proc_t actor, proc_t target, unsigne
         marble_matches_executable(target, "/Applications/Preferences.app/Preferences");
 }
 
+/* ServicesPaymentAngel verifies the caller of its XPC service. Only read
+ * the actual signature. The service still decides whether to accept it. */
+static boolean_t marble_payment_host_query(proc_t actor, proc_t target, unsigned operation)
+{
+    if (operation != CS_OPS_STATUS && operation != CS_OPS_ENTITLEMENTS_BLOB &&
+        operation != CS_OPS_DER_ENTITLEMENTS_BLOB) return FALSE;
+    const char *client = csproc_get_identity(actor);
+    if (!client || strcmp(client, "com.apple.ServicesPaymentAngel")) return FALSE;
+    const char *host = csproc_get_identity(target);
+    if (!host || strcmp(host, "com.apple.appstored")) return FALSE;
+    return marble_same_user(actor, target) &&
+        marble_matches_executable(actor, "/Applications/ServicesPaymentAngel.app/ServicesPaymentAngel") &&
+        marble_matches_executable(target, "/System/Library/PrivateFrameworks/"
+            "AppStoreDaemon.framework/Support/appstored");
+}
+
+volatile uint64_t marble_payment_signature_queries;
 volatile uint64_t marble_followup_signature_queries;
 volatile uint64_t marble_poster_signature_queries;
 int native_marble_poster_signature_query(proc_t actor, proc_t target, unsigned operation)
@@ -122,6 +139,10 @@ int native_marble_poster_signature_query(proc_t actor, proc_t target, unsigned o
         !csproc_get_platform_binary(actor) || !csproc_get_platform_binary(target)) return 0;
     if (marble_followup_host_query(actor, target, operation)) {
         __atomic_fetch_add(&marble_followup_signature_queries, 1, __ATOMIC_RELAXED);
+        return 1;
+    }
+    if (marble_payment_host_query(actor, target, operation)) {
+        __atomic_fetch_add(&marble_payment_signature_queries, 1, __ATOMIC_RELAXED);
         return 1;
     }
     boolean_t from_host = !strcmp(proc_best_name(actor), "PosterBoard");
