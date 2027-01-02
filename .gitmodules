@@ -12,4 +12,4 @@
 	url = https://github.com/breezeczz/unixnu-xigua.git
 [submodule "drivers/AppleAuthStore"]
 	path = drivers/AppleAuthStore
-	url = https://github.com/UniXNU/AppleAuthStore.git
+	url = https://github.com/FoXLinne/AppleAuthStore.git
